@@ -480,6 +480,130 @@ embeddings = np.load("extracted/0_0_0.npy")  # Shape: [T, 768]
 path/to/audio.wav|path/to/embedding.npy|path/to/f0_coarse.npy|path/to/f0_full.npy|speaker_id
 ```
 
+## Index Building
+
+After feature extraction, build a FAISS index for fast speaker embedding retrieval during inference.
+
+### Function Signature
+
+```python
+run_index_script(
+    model_name: str,
+    index_algorithm: str
+)
+```
+
+### Parameters
+
+<ParamField path="model_name" type="string" required>
+  Name of the model. Must have completed feature extraction.
+</ParamField>
+
+<ParamField path="index_algorithm" type="string" required>
+  Index construction algorithm.
+  
+  **Options:**
+  - `"Auto"` - Automatic selection (uses KMeans for large datasets)
+  - `"KMeans"` - MiniBatch K-Means clustering (recommended for >200k embeddings)
+  - `"Flat"` - No clustering (faster build, slower search)
+</ParamField>
+
+### Index Construction Process
+
+From `rvc/train/process/extract_index.py:14`:
+
+```python
+# 1. Load all embeddings
+feature_dir = os.path.join(exp_dir, "extracted")
+npys = []
+for name in sorted(os.listdir(feature_dir)):
+    phone = np.load(os.path.join(feature_dir, name))
+    npys.append(phone)
+
+big_npy = np.concatenate(npys, axis=0)  # [N, 768]
+big_npy_idx = np.arange(big_npy.shape[0])
+np.random.shuffle(big_npy_idx)
+big_npy = big_npy[big_npy_idx]
+
+# 2. Apply KMeans clustering for large datasets
+if big_npy.shape[0] > 2e5 and index_algorithm in ["Auto", "KMeans"]:
+    big_npy = (
+        MiniBatchKMeans(
+            n_clusters=10000,
+            verbose=True,
+            batch_size=256 * cpu_count(),
+            compute_labels=False,
+            init="random",
+        )
+        .fit(big_npy)
+        .cluster_centers_  # Use cluster centers instead of all points
+    )
+
+# 3. Build FAISS IVF index
+n_ivf = min(int(16 * np.sqrt(big_npy.shape[0])), big_npy.shape[0] // 39)
+index_added = faiss.index_factory(768, f"IVF{n_ivf},Flat")
+index_ivf_added = faiss.extract_index_ivf(index_added)
+index_ivf_added.nprobe = 1  # Number of clusters to search
+index_added.train(big_npy)
+
+# 4. Add embeddings in batches
+batch_size_add = 8192
+for i in range(0, big_npy.shape[0], batch_size_add):
+    index_added.add(big_npy[i : i + batch_size_add])
+
+# 5. Save index file
+index_filepath = os.path.join(exp_dir, f"{model_name}.index")
+faiss.write_index(index_added, index_filepath)
+```
+
+### Index Structure
+
+**IVF (Inverted File) Index:**
+- Partitions embedding space into clusters
+- Fast approximate nearest neighbor search
+- Trade-off between speed and accuracy
+
+**Number of clusters (n_ivf):**
+```python
+n_ivf = min(int(16 * sqrt(N)), N // 39)
+```
+
+Where `N` is the number of embeddings.
+
+### Output
+
+Index file saved to: `logs/{model_name}/{model_name}.index`
+
+### Usage During Inference
+
+The index enables fast retrieval of speaker embeddings:
+
+```python
+# Load index
+index = faiss.read_index("logs/my_model/my_model.index")
+
+# Search for nearest neighbors
+D, I = index.search(query_embedding, k=1)  # k=1 nearest neighbor
+```
+
+<Info>
+Index building is optional but highly recommended for inference quality. Without an index, the model relies solely on F0 and cannot retrieve speaker characteristics as effectively.
+</Info>
+
+### Code Example
+
+```python
+from core import run_index_script
+
+# Build index after feature extraction
+result = run_index_script(
+    model_name="my_voice_model",
+    index_algorithm="Auto"
+)
+
+print(result)  # "Index file for my_voice_model generated successfully."
+```
+
 ## Notes
 
 - All feature extraction uses 16kHz audio from `sliced_audios_16k/`
@@ -488,3 +612,5 @@ path/to/audio.wav|path/to/embedding.npy|path/to/f0_coarse.npy|path/to/f0_full.np
 - NaN values in embeddings cause file to be skipped
 - Files without complete features (audio + F0 + embedding) are excluded from filelist
 - Mute samples help model learn to generate silence during inference
+- Index building should be done after extraction and before training
+- Index file is used during inference for speaker embedding retrieval
