@@ -1,0 +1,130 @@
+{
+  "projectType": "ai-ml",
+  "projectName": "Codename RVC Fork",
+  "projectDescription": "Advanced voice conversion framework with custom vocoders, multiple embedders, and sophisticated training features built on Applio.",
+  "theme": "almond",
+  "primaryColor": "#9B59B6",
+  "lightColor": "#BB8FCE",
+  "darkColor": "#6C3483",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/architecture",
+              "concepts/vocoders",
+              "concepts/embedders",
+              "concepts/preprocessing"
+            ]
+          },
+          {
+            "group": "Training",
+            "pages": [
+              "training/overview",
+              "training/dataset-preparation",
+              "training/configuration",
+              "training/optimizers",
+              "training/validation",
+              "training/monitoring"
+            ]
+          },
+          {
+            "group": "Inference",
+            "pages": [
+              "inference/voice-conversion",
+              "inference/parameters",
+              "inference/post-processing",
+              "inference/tts"
+            ]
+          },
+          {
+            "group": "Advanced Features",
+            "pages": [
+              "advanced/custom-vocoders",
+              "advanced/experimental-features",
+              "advanced/model-blending",
+              "advanced/tensorboard"
+            ]
+          },
+          {
+            "group": "Utilities",
+            "pages": [
+              "utilities/audio-analyzer",
+              "utilities/f0-extraction",
+              "utilities/model-tools"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core API",
+            "pages": [
+              "api/voice-converter",
+              "api/pipeline",
+              "api/config"
+            ]
+          },
+          {
+            "group": "Training API",
+            "pages": [
+              "api/training/train",
+              "api/training/preprocess",
+              "api/training/extract",
+              "api/training/losses"
+            ]
+          },
+          {
+            "group": "Models",
+            "pages": [
+              "api/models/synthesizers",
+              "api/models/generators",
+              "api/models/discriminators",
+              "api/models/embedders"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Hold-out validation with ML-based metrics (L1 MEL, mrSTFT, PESQ, SI-SDR)",
+    "Multiple vocoder architectures (HiFi-GAN, RefineGAN, RingFormer, PCPH-GAN)",
+    "Support for Spin embedder and custom embedders",
+    "Advanced optimizers (AdamW, RAdam, AdamSPD, Ranger21, DiffGrad, Prodigy)",
+    "Multiple adversarial losses (LSGAN, Hinge, TPRLS)",
+    "VITS2 enhancements (transformer normalizing flow, speaker-conditioned encoder)",
+    "Sophisticated preprocessing with silence truncation",
+    "Per-epoch and rolling average loss logging",
+    "Flexible training configuration with learning rate schedulers and warmup",
+    "Gradio web interface with inference, training, and utility tabs"
+  ],
+  "publicApiSurface": [
+    "VoiceConverter.convert_audio()",
+    "VoiceConverter.load_hubert()",
+    "Pipeline.get_f0()",
+    "run_train_script()",
+    "run_preprocess_script()",
+    "run_extract_script()",
+    "run_infer_script()",
+    "model_blender()",
+    "analyze_audio()",
+    "Synthesizer",
+    "Generator (HiFi-GAN, RefineGAN, RingFormer, PCPH-GAN)",
+    "discriminator_loss()",
+    "generator_loss()"
+  ]
+}
