@@ -1,0 +1,578 @@
+---
+title: Model Tools
+description: Inspect, extract, blend, and optimize RVC models with built-in utilities
+icon: toolbox
+---
+
+The Model Tools provide a comprehensive suite of utilities for working with RVC model files, including information inspection, checkpoint extraction, model blending, and optimization.
+
+## Overview
+
+RVC Fork includes several utilities for model manipulation and analysis. These tools help you understand model characteristics, merge models, extract inference-ready checkpoints, and optimize model files.
+
+## Model Information
+
+Inspect detailed metadata and configuration of RVC model files.
+
+### Accessing Model Information
+
+<Steps>
+  <Step title="Navigate to Model Information">
+    Go to Utilities > Model Information in the web interface.
+  </Step>
+  
+  <Step title="Specify Model Path">
+    Enter the path to your model `.pth` file.
+    ```
+    logs/my-model/my-model.pth
+    ```
+  </Step>
+  
+  <Step title="View Information">
+    Click "See Model Information" to display comprehensive model details.
+  </Step>
+</Steps>
+
+### Information Displayed
+
+The model information tool extracts and displays the following metadata from `rvc/train/process/model_information.py:15`:
+
+<CodeGroup>
+```python Model Information Function
+def model_information(path):
+    """Extract comprehensive model metadata"""
+    model_data = torch.load(path, map_location="cpu", weights_only=True)
+    
+    # Extract metadata fields
+    model_name = model_data.get("model_name", "None")
+    epochs = model_data.get("epoch", "None")
+    steps = model_data.get("step", "None")
+    sr = model_data.get("sr", "None")
+    f0 = model_data.get("f0", "None")
+    dataset_lenght = model_data.get("dataset_lenght", "None")
+    version = model_data.get("version", "None")
+    creation_date = model_data.get("creation_date", "None")
+    model_hash = model_data.get("model_hash", None)
+    overtrain_info = model_data.get("overtrain_info", "None")
+    model_author = model_data.get("author", "None")
+    embedder_model = model_data.get("embedder_model", "None")
+    speakers_id = model_data.get("speakers_id", 0)
+    
+    pitch_guidance = "True" if f0 == 1 else "False"
+    
+    return formatted_output
+```
+
+```text Example Output
+Model Name: MyVoiceModel
+Model Creator: John Doe
+Epochs: 500
+Steps: 50000
+Model Architecture: v2
+Sampling Rate: 48000
+Pitch Guidance: True
+Dataset Length: 1234
+Creation Date: 2026-03-01 14:32:15
+Hash (ID): a1b2c3d4e5f6...
+Overtrain Info: None
+Embedder Model: contentvec
+Max Speakers ID: 1
+```
+</CodeGroup>
+
+### Metadata Fields
+
+| Field | Description |
+|-------|-------------|
+| Model Name | User-defined model identifier |
+| Model Creator | Author/trainer of the model |
+| Epochs | Number of training epochs completed |
+| Steps | Total training steps |
+| Model Architecture | Version (v1/v2) |
+| Sampling Rate | Target sample rate (32k, 40k, 48k) |
+| Pitch Guidance | Whether F0 (pitch) guidance is enabled |
+| Dataset Length | Number of audio segments in training set |
+| Creation Date | Timestamp when model was saved |
+| Hash (ID) | Unique identifier for the model |
+| Overtrain Info | Overtraining detection metadata |
+| Embedder Model | Feature extractor used (contentvec, hubert, etc.) |
+| Max Speakers ID | Number of speaker embeddings (for multi-speaker models) |
+
+<Note>
+The creation date is automatically formatted from ISO format to a human-readable format: `YYYY-MM-DD HH:MM:SS`
+</Note>
+
+## Model Extraction
+
+Extract small, inference-ready models from large training checkpoints.
+
+### Why Extract Models?
+
+Training checkpoints contain:
+- Model weights
+- Optimizer states
+- Training history
+- Scheduler states
+
+Extracted models contain only:
+- Model weights (without enc_q)
+- Configuration metadata
+- Essential inference parameters
+
+**Result**: 50-70% file size reduction
+
+### Extraction Process
+
+<Steps>
+  <Step title="Access Extraction Tool">
+    Navigate to Utilities > Model Processing > Checkpoint Extractor.
+  </Step>
+  
+  <Step title="Configure Extraction">
+    Provide the following information:
+    
+    - **Generator checkpoint**: Path to the training .pth file
+    - **Output Model Name**: Desired name for extracted model
+    - **Output Directory**: Save location (default: `logs/EXTRACTED_SMALL_MODELS`)
+    - **Sample Rate**: 32000, 40000, or 48000 Hz
+    - **F0-guided model**: Check if trained with pitch guidance
+    - **Version**: v1 or v2 architecture
+  </Step>
+  
+  <Step title="Extract Model">
+    Click "Extract Small Model" to create the inference-ready checkpoint.
+  </Step>
+</Steps>
+
+### Implementation Details
+
+From `tabs/utilities/model_processing/model_processing.py:10`:
+
+<CodeGroup>
+```python Extraction Function
+def extract_small_model(
+    path: str,
+    name: str,
+    output_dir: str,
+    sr: int,
+    pitch_guidance: bool,
+    version: str,
+):
+    """Extract inference-ready model from training checkpoint"""
+    
+    # Load full checkpoint
+    ckpt = torch.load(path, map_location="cpu")
+    
+    if "model" in ckpt:
+        ckpt = ckpt["model"]
+    
+    # Create optimized checkpoint with only weights
+    opt = OrderedDict(
+        weight={
+            key: value.half() for key, value in ckpt.items() 
+            if "enc_q" not in key  # Remove encoder quantization
+        }
+    )
+    
+    # Add configuration based on sample rate
+    config_map = {
+        "40000": [...],  # v2 40k config
+        "48000": [...],  # v2 48k config  
+        "32000": [...],  # v2 32k config
+    }
+    opt["config"] = config_map.get(str(sr), [])
+    
+    # Add metadata
+    opt.update({
+        "sr": sr,
+        "f0": int(pitch_guidance),
+        "version": version,
+        "creation_date": datetime.datetime.now().isoformat(),
+        "speakers_id": opt["config"][15] if len(opt["config"]) > 15 else 1,
+    })
+    
+    # Save extracted model
+    torch.save(opt, final_pth_path)
+    
+    return f"Successfully extracted and saved model to {final_pth_path}"
+```
+
+```python Configuration Maps
+# Sample rate-specific configurations
+# Format: [filter_length, n_mels, segment_size, inter_channels, hidden_channels, ...]
+
+config_40k_v2 = [1025, 32, 192, 192, 768, 2, 6, 3, 0, "1", 
+                 [3, 7, 11], [[1, 3, 5]] * 3, [10, 10, 2, 2], 
+                 512, [16, 16, 4, 4], 109, 256, 40000]
+
+config_48k_v2 = [1025, 32, 192, 192, 768, 2, 6, 3, 0, "1",
+                 [3, 7, 11], [[1, 3, 5]] * 3, [12, 10, 2, 2],
+                 512, [24, 20, 4, 4], 109, 256, 48000]
+```
+</CodeGroup>
+
+<Warning>
+You must specify the correct sample rate and version that match the training configuration. Incorrect settings will result in a non-functional model.
+</Warning>
+
+## Model Blending
+
+Merge two models to create hybrid voices or combine characteristics.
+
+### Blending Overview
+
+Model blending performs weighted interpolation between two model checkpoints:
+
+```
+blended_weight = α × model_A + (1-α) × model_B
+```
+
+Where α (ratio) ranges from 0.0 to 1.0.
+
+### Using the Model Blender
+
+<Steps>
+  <Step title="Select Models">
+    Choose two compatible models to blend:
+    - Must have the same sample rate
+    - Must have the same architecture (v1 or v2)
+    - Should ideally have similar training configurations
+  </Step>
+  
+  <Step title="Set Blend Ratio">
+    Choose the merge ratio (Model A weight):
+    - **0.0**: 100% Model B
+    - **0.5**: Equal blend (50/50)
+    - **1.0**: 100% Model A
+    
+    Common ratios:
+    - 0.5: Balanced blend
+    - 0.7: Favor Model A characteristics
+    - 0.3: Favor Model B characteristics
+  </Step>
+  
+  <Step title="Specify Output">
+    Provide:
+    - **Merged Model Name**: Name without extension
+    - **Output Folder**: Directory to save blended model
+  </Step>
+  
+  <Step title="Blend Models">
+    Click "Merge Models" to create the hybrid checkpoint.
+  </Step>
+</Steps>
+
+### Blender Implementation
+
+From `rvc/train/process/model_blender.py:16` and `EXTRAS/model_blender_gui.py:38`:
+
+<CodeGroup>
+```python Model Blender Function
+def model_blender(name, path1, path2, ratio, out_dir="logs"):
+    """Blend two RVC models with weighted interpolation"""
+    
+    # Load both checkpoints
+    ckpt1 = torch.load(path1, map_location="cpu", weights_only=True)
+    ckpt2 = torch.load(path2, map_location="cpu", weights_only=True)
+    
+    # Verify compatibility
+    if ckpt1["sr"] != ckpt2["sr"]:
+        return "Sample rates must match", None
+    
+    # Extract weights (handle both training and extracted formats)
+    if "model" in ckpt1:
+        ckpt1 = extract(ckpt1)
+    else:
+        ckpt1 = ckpt1["weight"]
+    
+    if "model" in ckpt2:
+        ckpt2 = extract(ckpt2)
+    else:
+        ckpt2 = ckpt2["weight"]
+    
+    # Check architecture compatibility
+    if sorted(list(ckpt1.keys())) != sorted(list(ckpt2.keys())):
+        return "Model architectures must match", None
+    
+    # Blend weights
+    opt = OrderedDict()
+    opt["weight"] = {}
+    for key in ckpt1.keys():
+        if key == "emb_g.weight" and ckpt1[key].shape != ckpt2[key].shape:
+            # Handle different speaker embedding sizes
+            min_shape0 = min(ckpt1[key].shape[0], ckpt2[key].shape[0])
+            opt["weight"][key] = (
+                ratio * ckpt1[key][:min_shape0].float()
+                + (1 - ratio) * ckpt2[key][:min_shape0].float()
+            ).half()
+        else:
+            # Standard weighted blend
+            opt["weight"][key] = (
+                ratio * ckpt1[key].float()
+                + (1 - ratio) * ckpt2[key].float()
+            ).half()
+    
+    # Preserve metadata from Model A
+    opt["config"] = ckpt1["config"]
+    opt["sr"] = ckpt1["sr"]
+    opt["f0"] = ckpt1["f0"]
+    opt["version"] = ckpt1["version"]
+    opt["vocoder"] = ckpt1.get("vocoder", "HiFi-GAN")
+    opt["info"] = f"Model {path1} and {path2} merged with alpha {ratio}"
+    
+    # Save blended model
+    output_path = os.path.join(out_dir, f"{name}.pth")
+    torch.save(opt, output_path)
+    
+    return f"Models merged successfully", output_path
+```
+
+```python GUI Standalone Version
+from EXTRAS.model_blender_gui import ModelBlenderGUI
+import tkinter as tk
+
+# Launch standalone GUI
+root = tk.Tk()
+gui = ModelBlenderGUI(root)
+root.mainloop()
+```
+</CodeGroup>
+
+### Blending Strategies
+
+<CardGroup cols={2}>
+  <Card title="Timbre Blending" icon="palette">
+    Blend 0.3-0.7 to combine vocal characteristics while maintaining intelligibility.
+  </Card>
+  
+  <Card title="Fine-tuning Transfer" icon="graduation-cap">
+    Blend 0.8-0.9 with a base model to incorporate fine-tuned features while preserving general quality.
+  </Card>
+  
+  <Card title="Experiment Merging" icon="flask">
+    Blend 0.5 to average two experimental models and potentially find a balanced middle ground.
+  </Card>
+  
+  <Card title="Speaker Interpolation" icon="users">
+    Create intermediate speaker identities by blending multi-speaker model checkpoints.
+  </Card>
+</CardGroup>
+
+<Note>
+The `emb_g.weight` (speaker embedding) layer receives special handling when models have different numbers of speakers. The blender uses the minimum dimension to ensure compatibility.
+</Note>
+
+## EXTRAS Utilities
+
+Additional command-line tools are available in the `EXTRAS/` directory:
+
+### Count Parameters
+
+Count the number of parameters in model checkpoints.
+
+```bash
+python EXTRAS/count_params.py
+# Enter path: logs/my-model/my-model.pth
+```
+
+From `EXTRAS/count_params.py:4`:
+
+<CodeGroup>
+```python Parameter Counter
+def count_params_in_checkpoint(pth_path):
+    """Count trainable parameters in checkpoint"""
+    checkpoint = torch.load(pth_path, map_location="cpu")
+    
+    if not isinstance(checkpoint, dict):
+        print("Not a dict checkpoint; aborting.")
+        return
+    
+    # Count parameters in each top-level dict
+    for key, value in checkpoint.items():
+        if isinstance(value, dict):
+            param_count = sum(
+                v.numel() for v in value.values() 
+                if isinstance(v, torch.Tensor)
+            )
+            print(f"Key: '{key}' → Parameters: {param_count:,}")
+    
+    # Fallback: count top-level state_dict
+    if not found_any:
+        param_count = sum(
+            v.numel() for v in checkpoint.values() 
+            if isinstance(v, torch.Tensor)
+        )
+        print(f"Top-level state_dict → Parameters: {param_count:,}")
+```
+
+```text Example Output
+Loaded checkpoint: logs/my-model/G_50000.pth
+
+Key: 'model' → Parameters: 87,435,328
+Key: 'optimizer' → Parameters: 174,870,656
+```
+</CodeGroup>
+
+### Strip Optimizer
+
+Remove optimizer state and prepare models for fine-tuning.
+
+```bash
+python EXTRAS/strip_optim.py checkpoint.pth --output clean.pth --lr 1e-4
+```
+
+From `EXTRAS/strip_optim.py:5`:
+
+<CodeGroup>
+```python Optimizer Stripper
+def strip_for_finetuning(input_path, output_path=None, new_lr=1e-4):
+    """Remove optimizer and reset learning rate for fine-tuning"""
+    
+    checkpoint = torch.load(input_path, map_location="cpu")
+    
+    # Remove optimizer state (largest component)
+    if "optimizer" in checkpoint:
+        print("🧹 Removing optimizer state...")
+        del checkpoint["optimizer"]
+    else:
+        print("ℹ️ No optimizer state found.")
+    
+    # Reset learning rate to fine-tuning value
+    checkpoint["learning_rate"] = float(new_lr)
+    print(f"🎯 Set learning_rate → {checkpoint['learning_rate']}")
+    
+    # Save cleaned checkpoint
+    if output_path is None:
+        base, ext = os.path.splitext(input_path)
+        output_path = f"{base}_finetune{ext}"
+    
+    torch.save(checkpoint, output_path)
+    print(f"✅ Saved finetune-ready checkpoint to: {output_path}")
+```
+
+```bash Usage Examples
+# Strip optimizer with default 1e-4 learning rate
+python EXTRAS/strip_optim.py model.pth
+
+# Specify custom learning rate and output path
+python EXTRAS/strip_optim.py model.pth --output clean.pth --lr 5e-5
+
+# Result: 40-50% file size reduction
+```
+</CodeGroup>
+
+**Benefits**:
+- Reduces file size by 40-50%
+- Resets learning rate for fine-tuning
+- Preserves all model weights and metadata
+- Creates `_finetune.pth` suffix automatically
+
+<Warning>
+Stripping the optimizer is **irreversible**. Only strip checkpoints when you're ready to:
+- Export for inference only
+- Fine-tune with a new optimizer
+- Share models publicly
+
+Never strip your latest training checkpoint if you plan to resume training!
+</Warning>
+
+## Additional EXTRAS Tools
+
+### Model Blender GUI (Standalone)
+
+Launch a Tkinter-based GUI for model blending:
+
+```bash
+python EXTRAS/model_blender_gui.py
+```
+
+Features:
+- File browser dialogs for model selection
+- Slider for blend ratio (0.0 to 1.0)
+- Custom output directory selection
+- Visual feedback on success/failure
+
+### Other Utilities
+
+The `EXTRAS/` directory also includes:
+
+- `align_tensorboard.py`: Synchronize TensorBoard logs
+- `diag_pretrains.py`: Diagnose pretrained model issues
+- `log_sigma_converter.py`: Convert log sigma values between formats
+- `shape_verif.py`: Verify tensor shapes in checkpoints
+- `slice_gui.py`: GUI for audio slicing and segmentation
+
+## API Reference
+
+Call model tools programmatically:
+
+<CodeGroup>
+```python Model Information
+from core import run_model_information_script
+
+info = run_model_information_script("path/to/model.pth")
+print(info)
+```
+
+```python Model Blending
+from core import run_model_blender_script
+
+message, output_path = run_model_blender_script(
+    model_name="hybrid_model",
+    pth_path_1="model_a.pth",
+    pth_path_2="model_b.pth",
+    ratio=0.5
+)
+print(f"{message} -> {output_path}")
+```
+
+```python Model Extraction
+from tabs.utilities.model_processing.model_processing import extract_small_model
+
+result = extract_small_model(
+    path="logs/my-model/G_50000.pth",
+    name="my_extracted_model",
+    output_dir="logs/EXTRACTED_SMALL_MODELS",
+    sr=48000,
+    pitch_guidance=True,
+    version="v2"
+)
+print(result)
+```
+</CodeGroup>
+
+## Best Practices
+
+<AccordionGroup>
+  <Accordion title="Model Compatibility">
+    Before blending or extracting:
+    - Verify sample rates match
+    - Confirm architecture versions are the same
+    - Check that both models use the same embedder
+    - Ensure F0 guidance settings are compatible
+  </Accordion>
+  
+  <Accordion title="Backup Before Operations">
+    Always keep backups:
+    - Copy original checkpoints before extraction
+    - Save unblended models separately
+    - Version control your model files
+    - Keep training checkpoints until validation
+  </Accordion>
+  
+  <Accordion title="Blend Ratio Selection">
+    Finding the right ratio:
+    - Start with 0.5 for equal blend
+    - Test ratios in 0.1 increments
+    - Listen to inference results at each ratio
+    - Different ratios work for different goals
+  </Accordion>
+  
+  <Accordion title="File Size Management">
+    Optimize storage:
+    - Extract models for inference/sharing
+    - Strip optimizers from old checkpoints
+    - Keep only essential training checkpoints
+    - Compress inactive models with tar/zip
+  </Accordion>
+</AccordionGroup>

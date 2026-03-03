@@ -1,0 +1,249 @@
+---
+title: Voice Conversion
+description: Convert audio using the RVC voice conversion pipeline
+icon: microphone
+---
+
+The voice conversion system in Codename RVC Fork uses the `VoiceConverter` class to transform input audio into a target voice while preserving the original content.
+
+## VoiceConverter Class
+
+The `VoiceConverter` class (rvc/infer/infer.py:43) provides the main interface for performing voice conversion using the Retrieval-Based Voice Conversion (RVC) method.
+
+### Initialization
+
+```python
+from rvc.infer.infer import VoiceConverter
+
+converter = VoiceConverter()
+```
+
+The converter initializes with:
+- Configuration settings from `Config()`
+- HuBERT model for speaker embedding extraction
+- Generator network for voice synthesis
+- Voice conversion pipeline instance
+- Model checkpoint management
+
+## Model Loading
+
+### Loading Voice Models
+
+The converter supports two model formats:
+
+<CodeGroup>
+```python .pth files
+converter.get_vc(
+    weight_root="path/to/model.pth",
+    sid=0,  # Speaker ID
+    uvmp_submodel=None
+)
+```
+
+```python .uvmp files (Compressed Multi-Model)
+converter.get_vc(
+    weight_root="path/to/model.uvmp",
+    sid=0,
+    uvmp_submodel="speaker_name"  # Required for multi-model .uvmp
+)
+```
+</CodeGroup>
+
+### Model Format Details
+
+**.pth files**: Standard PyTorch model files containing model weights
+
+**.uvmp files**: Zstandard-compressed files that can contain:
+- Single model with embedded index (backward compatible)
+- Multiple models with individual indexes
+- Serialized FAISS indexes for faster retrieval
+
+<Note>
+When loading a .uvmp file with multiple models, you must specify the `uvmp_submodel` parameter to select which speaker to use.
+</Note>
+
+## HuBERT Model Loading
+
+The HuBERT model extracts speaker embeddings from audio:
+
+```python
+converter.load_hubert(
+    embedder_model="contentvec",  # or "spin_v1", "spin_v2"
+    embedder_model_custom="path/to/custom_model.pt"  # Optional
+)
+```
+
+Available embedder models:
+- `contentvec` (default)
+- `spin_v1`
+- `spin_v2`
+- `custom` (requires `embedder_model_custom` path)
+
+## Convert Audio Workflow
+
+### Basic Conversion
+
+```python
+converter.convert_audio(
+    audio_input_path="input.wav",
+    audio_output_path="output.wav",
+    model_path="path/to/model.pth",
+    index_path="path/to/index.index",
+    pitch=0,
+    f0_method="rmvpe",
+    index_rate=0.75,
+    protect=0.5
+)
+```
+
+### Complete Workflow (rvc/infer/infer.py:197)
+
+<Steps>
+  <Step title="Load and normalize audio">
+    Input audio is loaded at 16000 Hz and normalized to prevent clipping
+    ```python
+    audio = load_audio_infer(audio_input_path, 16000)
+    audio_max = np.abs(audio).max() / 0.95
+    if audio_max > 1:
+        audio /= audio_max
+    ```
+  </Step>
+  
+  <Step title="Load models">
+    Load HuBERT embedder and voice model if not already loaded
+    ```python
+    if not self.hubert_model or embedder_model != self.last_embedder_model:
+        self.load_hubert(embedder_model, embedder_model_custom)
+    ```
+  </Step>
+  
+  <Step title="Process index file">
+    Load FAISS index for speaker embedding retrieval
+    ```python
+    file_index = index_path.strip().replace("trained", "added")
+    ```
+  </Step>
+  
+  <Step title="Split audio (optional)">
+    Split long audio into chunks for better processing
+    ```python
+    if split_audio:
+        chunks, intervals = process_audio(audio, 16000)
+    ```
+  </Step>
+  
+  <Step title="Run inference pipeline">
+    Process each audio chunk through the VC pipeline
+    ```python
+    audio_opt = self.vc.pipeline(
+        model=self.hubert_model,
+        net_g=self.net_g,
+        sid=sid,
+        audio=audio_chunk,
+        pitch=pitch,
+        f0_method=f0_method,
+        file_index=file_index,
+        index_rate=index_rate,
+        pitch_guidance=self.use_f0,
+        filter_radius=filter_radius,
+        volume_envelope=volume_envelope,
+        version=self.version,
+        protect=protect
+    )
+    ```
+  </Step>
+  
+  <Step title="Post-processing">
+    Apply noise reduction and audio effects if enabled
+    ```python
+    if clean_audio:
+        audio_opt = self.remove_audio_noise(audio_opt, self.tgt_sr, clean_strength)
+    
+    if post_process:
+        audio_opt = self.post_process_audio(audio_opt, self.tgt_sr, **kwargs)
+    ```
+  </Step>
+  
+  <Step title="Export">
+    Save the output in the desired format
+    ```python
+    sf.write(audio_output_path, audio_opt, self.tgt_sr, format="WAV")
+    ```
+  </Step>
+</Steps>
+
+## Batch Processing
+
+Process multiple files in a folder:
+
+```python
+converter.convert_audio_batch(
+    audio_input_paths="input_folder/",
+    audio_output_path="output_folder/",
+    model_path="path/to/model.pth",
+    index_path="path/to/index.index",
+    pitch=0,
+    f0_method="rmvpe",
+    index_rate=0.75,
+    protect=0.5
+)
+```
+
+Supported audio formats:
+- WAV, MP3, FLAC, OGG, OPUS
+- M4A, MP4, AAC, ALAC
+- WMA, AIFF, WEBM, AC3
+
+## Noise Reduction
+
+The converter includes built-in noise reduction using the NoiseReduce library (rvc/infer/infer.py:81):
+
+```python
+reduced_audio = VoiceConverter.remove_audio_noise(
+    data=audio_data,
+    sr=sample_rate,
+    reduction_strength=0.7  # Range: 0.0 - 1.0
+)
+```
+
+<ParamField path="reduction_strength" type="float" default="0.7">
+  Strength of noise reduction. Higher values result in more aggressive noise removal.
+</ParamField>
+
+## Audio Format Conversion
+
+Convert output to different formats (rvc/infer/infer.py:100):
+
+```python
+VoiceConverter.convert_audio_format(
+    input_path="input.wav",
+    output_path="output.mp3",
+    output_format="MP3"
+)
+```
+
+Supported export formats:
+- WAV (lossless)
+- MP3 (compressed)
+- FLAC (lossless compressed)
+- OGG (compressed)
+- M4A (compressed)
+
+## Resource Management
+
+Clean up models and free GPU memory:
+
+```python
+converter.cleanup_model()
+```
+
+This releases:
+- HuBERT model
+- Generator network
+- Voice conversion pipeline
+- FAISS indexes
+- CUDA memory (if available)
+
+<Note>
+The converter automatically manages model loading and will only reload models when the model path or embedder changes.
+</Note>

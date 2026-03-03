@@ -1,0 +1,401 @@
+---
+title: Synthesizer
+description: Main voice conversion synthesizer combining encoder, decoder, and flow-based models
+---
+
+## Overview
+
+The `Synthesizer` class is the core model architecture for voice conversion in Codename RVC Fork. It combines multiple components:
+- Text/phoneme encoder (VITS1 or VITS2)
+- Posterior encoder for spectrogram encoding
+- Normalizing flow for latent space transformation
+- Vocoder decoder (HiFi-GAN, NSF-HiFi-GAN, RefineGAN, RingFormer, or PCPH-GAN)
+
+Located in `rvc/lib/algorithm/synthesizers.py`
+
+## Class Definition
+
+```python
+class Synthesizer(torch.nn.Module):
+    def __init__(
+        self,
+        spec_channels: int,
+        segment_size: int,
+        inter_channels: int,
+        hidden_channels: int,
+        filter_channels: int,
+        n_heads: int,
+        n_layers: int,
+        kernel_size: int,
+        p_dropout: float,
+        resblock: str,
+        resblock_kernel_sizes: list,
+        resblock_dilation_sizes: list,
+        upsample_rates: list,
+        upsample_initial_channel: int,
+        upsample_kernel_sizes: list,
+        spk_embed_dim: int,
+        gin_channels: int,
+        sr: int,
+        use_f0: bool,
+        text_enc_hidden_dim: int = 768,
+        vocoder: str = "HiFi-GAN",
+        checkpointing: bool = False,
+        randomized: bool = True,
+        vits2_mode: bool = False,
+        gen_istft_n_fft: int = 120,
+        gen_istft_hop_size: int = 30,
+        **kwargs,
+    )
+```
+
+## Parameters
+
+<ParamField path="spec_channels" type="int" required>
+  Number of spectrogram channels (frequency bins)
+</ParamField>
+
+<ParamField path="segment_size" type="int" required>
+  Size of audio segments for training
+</ParamField>
+
+<ParamField path="inter_channels" type="int" required>
+  Number of intermediate channels in the model
+</ParamField>
+
+<ParamField path="hidden_channels" type="int" required>
+  Number of hidden channels in transformer layers
+</ParamField>
+
+<ParamField path="filter_channels" type="int" required>
+  Number of filter channels in feed-forward layers
+</ParamField>
+
+<ParamField path="n_heads" type="int" required>
+  Number of attention heads in transformer
+</ParamField>
+
+<ParamField path="n_layers" type="int" required>
+  Number of transformer encoder layers
+</ParamField>
+
+<ParamField path="kernel_size" type="int" required>
+  Kernel size for convolution layers
+</ParamField>
+
+<ParamField path="p_dropout" type="float" required>
+  Dropout probability
+</ParamField>
+
+<ParamField path="resblock" type="str" required>
+  Type of residual block (unused parameter)
+</ParamField>
+
+<ParamField path="resblock_kernel_sizes" type="list" required>
+  List of kernel sizes for residual blocks in decoder
+</ParamField>
+
+<ParamField path="resblock_dilation_sizes" type="list" required>
+  List of dilation sizes for residual blocks in decoder
+</ParamField>
+
+<ParamField path="upsample_rates" type="list" required>
+  Upsampling rates for decoder layers
+</ParamField>
+
+<ParamField path="upsample_initial_channel" type="int" required>
+  Initial number of channels in upsampling layers
+</ParamField>
+
+<ParamField path="upsample_kernel_sizes" type="list" required>
+  Kernel sizes for upsampling transposed convolutions
+</ParamField>
+
+<ParamField path="spk_embed_dim" type="int" required>
+  Speaker embedding vocabulary size
+</ParamField>
+
+<ParamField path="gin_channels" type="int" required>
+  Global conditioning channels for speaker embedding
+</ParamField>
+
+<ParamField path="sr" type="int" required>
+  Sample rate (24000 or 48000)
+</ParamField>
+
+<ParamField path="use_f0" type="bool" required>
+  Whether to use F0 (pitch) conditioning
+</ParamField>
+
+<ParamField path="text_enc_hidden_dim" type="int" default="768">
+  Hidden dimension for text encoder input
+</ParamField>
+
+<ParamField path="vocoder" type="str" default="HiFi-GAN">
+  Vocoder type: `"HiFi-GAN"`, `"RefineGAN"`, `"RingFormer_v1"`, `"RingFormer_v2"`, or `"PCPH-GAN"`
+</ParamField>
+
+<ParamField path="checkpointing" type="bool" default="False">
+  Enable gradient checkpointing to save memory
+</ParamField>
+
+<ParamField path="randomized" type="bool" default="True">
+  Use randomized segment slicing during training
+</ParamField>
+
+<ParamField path="vits2_mode" type="bool" default="False">
+  Use VITS2 architecture enhancements (transformer-based flow, duration predictor with MAS)
+</ParamField>
+
+<ParamField path="gen_istft_n_fft" type="int" default="120">
+  FFT size for iSTFT in RingFormer (24kHz: 60, 48kHz: 120)
+</ParamField>
+
+<ParamField path="gen_istft_hop_size" type="int" default="30">
+  Hop size for iSTFT in RingFormer (24kHz: 15, 48kHz: 30)
+</ParamField>
+
+## Methods
+
+### forward
+
+Training forward pass.
+
+```python
+def forward(
+    self,
+    phone: torch.Tensor,
+    phone_lengths: torch.Tensor,
+    pitch: Optional[torch.Tensor] = None,
+    pitchf: Optional[torch.Tensor] = None,
+    spec: Optional[torch.Tensor] = None,
+    spec_lengths: Optional[torch.Tensor] = None,
+    ds: Optional[torch.Tensor] = None,
+)
+```
+
+<ParamField path="phone" type="torch.Tensor" required>
+  Phoneme sequence `[batch, seq_len]`
+</ParamField>
+
+<ParamField path="phone_lengths" type="torch.Tensor" required>
+  Lengths of phoneme sequences `[batch]`
+</ParamField>
+
+<ParamField path="pitch" type="torch.Tensor">
+  Coarse pitch sequence (integer F0 bins)
+</ParamField>
+
+<ParamField path="pitchf" type="torch.Tensor">
+  Fine-grained pitch sequence (continuous F0 in Hz)
+</ParamField>
+
+<ParamField path="spec" type="torch.Tensor">
+  Target spectrogram for training `[batch, spec_channels, time]`
+</ParamField>
+
+<ParamField path="spec_lengths" type="torch.Tensor">
+  Lengths of spectrograms `[batch]`
+</ParamField>
+
+<ParamField path="ds" type="torch.Tensor">
+  Speaker ID indices `[batch]`
+</ParamField>
+
+**Returns:**
+- `o`: Generated audio
+- `ids_slice`: Sliced segment IDs (for loss calculation)
+- `x_mask`: Text encoder mask
+- `spec_mask`: Spectrogram mask
+- Latent variables tuple: `(z, z_p, m_p, logs_p, m_q, logs_q)`
+- For RingFormer: additional `(spec, phase)` tuple
+
+### infer
+
+Inference forward pass (voice conversion).
+
+```python
+@torch.jit.export
+def infer(
+    self,
+    phone: torch.Tensor,
+    phone_lengths: torch.Tensor,
+    pitch: Optional[torch.Tensor] = None,
+    nsff0: Optional[torch.Tensor] = None,
+    sid: torch.Tensor = None,
+    seed: int = 0,
+    rate: Optional[torch.Tensor] = None,
+)
+```
+
+<ParamField path="phone" type="torch.Tensor" required>
+  Phoneme sequence
+</ParamField>
+
+<ParamField path="phone_lengths" type="torch.Tensor" required>
+  Lengths of phoneme sequences
+</ParamField>
+
+<ParamField path="pitch" type="torch.Tensor">
+  Coarse pitch sequence
+</ParamField>
+
+<ParamField path="nsff0" type="torch.Tensor">
+  Fine-grained pitch for NSF vocoder
+</ParamField>
+
+<ParamField path="sid" type="torch.Tensor" required>
+  Speaker ID
+</ParamField>
+
+<ParamField path="seed" type="int" default="0">
+  Random seed for reproducible inference (0 = random)
+</ParamField>
+
+<ParamField path="rate" type="torch.Tensor">
+  Time-stretching rate (crops output from start)
+</ParamField>
+
+**Returns:**
+- `o`: Generated audio waveform
+- `x_mask`: Text encoder mask
+- Latent variables tuple: `(z, z_p, m_p, logs_p)`
+
+### remove_weight_norm
+
+Removes weight normalization from decoder and flow modules (for inference optimization).
+
+```python
+def remove_weight_norm(self)
+```
+
+## Architecture Details
+
+### VITS2 Enhancements
+
+When `vits2_mode=True`:
+- Uses `TextEncoder_VITS2` with speaker-conditional normalization
+- Uses `ResidualCouplingTransformersBlock` (transformer-based normalizing flow)
+- Provides better speaker disentanglement and audio quality
+
+### Vocoder Selection
+
+<CodeGroup>
+```python HiFi-GAN (Default)
+# Basic HiFi-GAN without F0
+dec = HiFiGANGenerator(...)
+```
+
+```python NSF-HiFi-GAN
+# HiFi-GAN with Neural Source Filter (F0-guided)
+dec = HiFiGANNSFGenerator(...)
+```
+
+```python RefineGAN
+# Advanced vocoder with F0 integration
+dec = RefineGANGenerator(
+    sample_rate=sr,
+    downsample_rates=upsample_rates[::-1],
+    upsample_rates=upsample_rates,
+)
+```
+
+```python RingFormer
+# State-of-the-art with Conformer and iSTFT
+dec = RingFormerGeneratorPrior(
+    gen_istft_n_fft=120,
+    gen_istft_hop_size=30,
+)
+```
+
+```python PCPH-GAN
+# Pseudo-Constant-Power Harmonic GAN
+dec = PCPH_GAN_Generator(...)
+```
+</CodeGroup>
+
+## Example Usage
+
+```python
+import torch
+from rvc.lib.algorithm.synthesizers import Synthesizer
+
+# Initialize synthesizer
+model = Synthesizer(
+    spec_channels=513,
+    segment_size=32,
+    inter_channels=192,
+    hidden_channels=192,
+    filter_channels=768,
+    n_heads=2,
+    n_layers=6,
+    kernel_size=3,
+    p_dropout=0.1,
+    resblock="1",
+    resblock_kernel_sizes=[3, 7, 11],
+    resblock_dilation_sizes=[[1,3,5], [1,3,5], [1,3,5]],
+    upsample_rates=[12, 10, 2, 2],
+    upsample_initial_channel=512,
+    upsample_kernel_sizes=[24, 20, 4, 4],
+    spk_embed_dim=109,
+    gin_channels=256,
+    sr=48000,
+    use_f0=True,
+    vocoder="PCPH-GAN",
+    vits2_mode=True,
+)
+
+# Inference
+with torch.no_grad():
+    audio, mask, latents = model.infer(
+        phone=phone_seq,
+        phone_lengths=phone_len,
+        pitch=pitch,
+        nsff0=f0_curve,
+        sid=speaker_id,
+    )
+```
+
+## Component Architecture
+
+<Expandable title="Text Encoder (VITS1 vs VITS2)">
+**VITS1 TextEncoder:**
+- Standard multi-head attention
+- No speaker conditioning in encoder
+
+**VITS2 TextEncoder:**
+- Speaker-conditional layer normalization
+- Better speaker disentanglement
+- Monotonic Alignment Search for duration
+</Expandable>
+
+<Expandable title="Posterior Encoder">
+Encodes mel-spectrogram into latent representation:
+- WaveNet-style residual blocks
+- Projects to mean and log-variance
+- Outputs latent codes for flow transformation
+</Expandable>
+
+<Expandable title="Normalizing Flow">
+**VITS1:** `ResidualCouplingBlock`
+- Affine coupling layers
+- Fixed architecture
+
+**VITS2:** `ResidualCouplingTransformersBlock`
+- Transformer-based coupling
+- More expressive transformations
+</Expandable>
+
+<Expandable title="Vocoder Comparison">
+| Vocoder | F0 Required | Quality | Speed | Special Features |
+|---------|------------|---------|-------|------------------|
+| HiFi-GAN | No | Good | Fast | Baseline |
+| NSF-HiFi-GAN | Yes | Better | Fast | Neural source filter |
+| RefineGAN | Yes | High | Medium | Formant preservation |
+| RingFormer | Yes | Highest | Slow | Conformer + iSTFT |
+| PCPH-GAN | Yes | High | Medium | Harmonic synthesis |
+</Expandable>
+
+## Source Reference
+
+File: `rvc/lib/algorithm/synthesizers.py:15`

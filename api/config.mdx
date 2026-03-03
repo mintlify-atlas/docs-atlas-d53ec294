@@ -1,0 +1,390 @@
+---
+title: Config
+description: Configuration class for device detection, precision settings, and GPU management
+---
+
+## Config
+
+Singleton configuration class for managing device settings, precision modes, and GPU detection for RVC training and inference.
+
+### Constructor
+
+```python
+Config()
+```
+
+Initializes the Config class as a singleton with automatic device detection and configuration.
+
+**Attributes:**
+- `device` (str): Device to use ("cuda:0" or "cpu")
+- `is_half` (bool): Whether to use half precision (fp16/bf16)
+- `gpu_name` (str): Name of the GPU if available
+- `json_config` (dict): Loaded JSON configuration files
+- `gpu_mem` (int): GPU memory in GB
+- `x_pad` (float): Padding configuration for audio processing
+- `x_query` (float): Query window configuration
+- `x_center` (float): Center window configuration
+- `x_max` (float): Maximum window configuration
+
+**Initialization Process:**
+1. Detects CUDA availability and sets device
+2. Loads initial precision from config files
+3. Forces fp32 on CPU
+4. Loads JSON configuration for vocoder architecture
+5. Configures audio processing parameters based on GPU memory
+
+---
+
+## Methods
+
+### load_config_json
+
+```python
+load_config_json(vocoder_arch="hifi_refine")
+```
+
+Loads JSON configuration files for a specified vocoder architecture.
+
+<ParamField path="vocoder_arch" type="str" default="hifi_refine">
+  Vocoder architecture to load configs for. Options: "hifi_refine", "ringformer_v1", "ringformer_v2", "pcph_gan".
+</ParamField>
+
+<ResponseField name="configs" type="dict">
+  Dictionary mapping config file paths to their loaded JSON content.
+</ResponseField>
+
+**Supported architectures:**
+- **hifi_refine**: 48000.json, 40000.json, 32000.json
+- **ringformer_v1**: 48000.json, 40000.json, 32000.json, 24000.json
+- **ringformer_v2**: 48000.json, 40000.json, 32000.json, 24000.json
+- **pcph_gan**: 48000.json, 40000.json, 32000.json
+
+---
+
+### set_precision
+
+```python
+set_precision(precision)
+```
+
+Sets the training precision mode across all configuration files.
+
+<ParamField path="precision" type="str" required>
+  Precision mode to set. Options: "fp32", "fp16", "bf16".
+</ParamField>
+
+<ResponseField name="message" type="str">
+  Confirmation message with the set precision.
+</ResponseField>
+
+**Updates:**
+- Sets `fp16_run` flag in config files
+- Sets `bf16_run` flag in config files
+- Updates `is_half` attribute
+- Applies to all vocoder architectures: hifi_refine, ringformer_v1, ringformer_v2, pcph_gan
+
+---
+
+### get_precision
+
+```python
+get_precision()
+```
+
+Retrieves the current precision mode from configuration files.
+
+<ResponseField name="precision" type="str">
+  Current precision mode: "fp32", "fp16", or "bf16".
+</ResponseField>
+
+**Logic:**
+- Returns "fp16" if `fp16_run` is True
+- Returns "bf16" if `bf16_run` is True
+- Returns "fp32" otherwise
+
+---
+
+### check_precision
+
+```python
+check_precision()
+```
+
+Returns a detailed report of precision configuration including config file settings and runtime state.
+
+<ResponseField name="result" type="str">
+  Multi-line string containing:
+  - Config File Precision: Precision set in config files
+  - Runtime Precision: Actual precision being used
+  - 'is_half' Flag: Boolean state of the is_half attribute
+</ResponseField>
+
+---
+
+### device_config
+
+```python
+device_config()
+```
+
+Configures device settings and determines audio processing parameters based on GPU memory and precision.
+
+<ResponseField name="x_pad" type="float">
+  Padding parameter for audio processing.
+</ResponseField>
+
+<ResponseField name="x_query" type="float">
+  Query window parameter.
+</ResponseField>
+
+<ResponseField name="x_center" type="float">
+  Center window parameter.
+</ResponseField>
+
+<ResponseField name="x_max" type="float">
+  Maximum window parameter.
+</ResponseField>
+
+**Configuration values:**
+
+| Condition | x_pad | x_query | x_center | x_max |
+|-----------|-------|---------|----------|-------|
+| Half precision (6GB+) | 3 | 10 | 60 | 65 |
+| Full precision (6GB+) | 1 | 6 | 38 | 41 |
+| GPU ≤ 4GB | 1 | 5 | 30 | 32 |
+
+---
+
+### set_cuda_config
+
+```python
+set_cuda_config()
+```
+
+Configures CUDA-specific settings including GPU name detection and precision enforcement.
+
+**Process:**
+1. Extracts device index from device string
+2. Gets GPU name using torch.cuda.get_device_name
+3. Checks if GPU is in fp32-only list
+4. Forces fp32 precision for incompatible GPUs
+5. Calculates GPU memory in GB
+
+**FP32-only GPUs:**
+GPUs containing these strings must use fp32: "16", "P40", "P10", "1050", "1060", "1070", "1080"
+
+**Warning:** RingFormer architecture is not supported on fp32-only GPUs.
+
+---
+
+### cleanup_model
+
+```python
+cleanup_model()
+```
+
+Cleans up the model and releases resources.
+
+---
+
+## Utility Functions
+
+### max_vram_gpu
+
+```python
+max_vram_gpu(gpu)
+```
+
+Returns the maximum VRAM of a specified GPU in GB.
+
+<ParamField path="gpu" type="int" required>
+  GPU device index.
+</ParamField>
+
+<ResponseField name="vram_gb" type="int | str">
+  Total memory in GB (rounded), or "1" if CUDA is unavailable.
+</ResponseField>
+
+---
+
+### get_gpu_info
+
+```python
+get_gpu_info()
+```
+
+Returns formatted information about all available GPUs.
+
+<ResponseField name="gpu_info" type="str">
+  Multi-line string with format: "index: GPU Name (Memory GB)" for each GPU, or error message if no compatible GPU.
+</ResponseField>
+
+**Example output:**
+```
+0: NVIDIA GeForce RTX 3090 (24 GB)
+1: NVIDIA GeForce RTX 3080 (10 GB)
+```
+
+---
+
+### get_number_of_gpus
+
+```python
+get_number_of_gpus()
+```
+
+Returns a string of GPU indices separated by dashes.
+
+<ResponseField name="gpu_indices" type="str">
+  Dash-separated GPU indices (e.g., "0-1-2"), or "-" if CUDA is unavailable.
+</ResponseField>
+
+---
+
+### microarchitecture_capability_checker
+
+```python
+microarchitecture_capability_checker()
+```
+
+Checks if the GPU supports compute capability 8.0 or higher (Ampere architecture and newer).
+
+<ResponseField name="is_capable" type="bool">
+  True if CUDA is available and compute capability >= 8.0, False otherwise.
+</ResponseField>
+
+**Use case:** Determines support for advanced features like bfloat16.
+
+---
+
+### check_if_fp16
+
+```python
+check_if_fp16()
+```
+
+Checks if any configuration file has fp16_run enabled.
+
+<ResponseField name="is_fp16" type="bool">
+  True if fp16_run is enabled in any config file, False otherwise.
+</ResponseField>
+
+---
+
+## Singleton Pattern
+
+The Config class uses the `@singleton` decorator to ensure only one instance exists throughout the application lifecycle.
+
+```python
+@singleton
+class Config:
+    # ...
+```
+
+**Usage:**
+```python
+from rvc.configs.config import Config
+
+# Always returns the same instance
+config1 = Config()
+config2 = Config()
+assert config1 is config2  # True
+```
+
+---
+
+## Architecture Configuration Paths
+
+The module defines configuration paths for different vocoder architectures:
+
+```python
+arch_config_paths = {
+    "hifi_refine": [
+        "hifi_refine/48000.json",
+        "hifi_refine/40000.json",
+        "hifi_refine/32000.json",
+    ],
+    "ringformer_v1": [
+        "ringformer_v1/48000.json",
+        "ringformer_v1/40000.json",
+        "ringformer_v1/32000.json",
+        "ringformer_v1/24000.json",
+    ],
+    "ringformer_v2": [
+        "ringformer_v2/48000.json",
+        "ringformer_v2/40000.json",
+        "ringformer_v2/32000.json",
+        "ringformer_v2/24000.json",
+    ],
+    "pcph_gan": [
+        "pcph_gan/48000.json",
+        "pcph_gan/40000.json",
+        "pcph_gan/32000.json",
+    ],
+}
+```
+
+---
+
+## Usage Examples
+
+<CodeGroup>
+```python Basic Configuration
+from rvc.configs.config import Config
+
+# Initialize config (singleton)
+config = Config()
+
+print(f"Device: {config.device}")
+print(f"GPU: {config.gpu_name}")
+print(f"Half precision: {config.is_half}")
+print(f"GPU memory: {config.gpu_mem} GB")
+```
+
+```python Precision Management
+from rvc.configs.config import Config
+
+config = Config()
+
+# Check current precision
+current = config.get_precision()
+print(f"Current precision: {current}")
+
+# Set to fp16
+result = config.set_precision("fp16")
+print(result)
+
+# Detailed precision check
+details = config.check_precision()
+print(details)
+```
+
+```python GPU Information
+from rvc.configs.config import get_gpu_info, get_number_of_gpus, microarchitecture_capability_checker
+
+# Get all GPU info
+info = get_gpu_info()
+print(info)
+
+# Get GPU indices
+indices = get_number_of_gpus()
+print(f"GPU indices: {indices}")
+
+# Check for Ampere or newer
+is_ampere = microarchitecture_capability_checker()
+print(f"Supports Ampere features: {is_ampere}")
+```
+
+```python Load Custom Vocoder Config
+from rvc.configs.config import Config
+
+config = Config()
+
+# Load RingFormer v2 configs
+ringformer_configs = config.load_config_json("ringformer_v2")
+
+# Access specific sample rate config
+config_48k = ringformer_configs["ringformer_v2/48000.json"]
+print(f"Sample rate: {config_48k['data']['sampling_rate']}")
+```
+</CodeGroup>

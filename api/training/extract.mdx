@@ -1,0 +1,490 @@
+---
+title: 'Extract Features'
+description: 'Extract pitch and embeddings from preprocessed audio for training'
+---
+
+## Overview
+
+The feature extraction API extracts fundamental frequency (F0/pitch) curves and speaker embeddings from preprocessed audio. This step is required before training and generates the training filelist.
+
+## Function Signature
+
+```python
+run_extract_script(
+    model_name: str,
+    f0_method: str,
+    cpu_threads: int,
+    gpu: int,
+    sample_rate: int,
+    vocoder_arch: int,
+    embedder_model: str,
+    embedder_model_custom: str = None,
+    include_mutes: int = 2,
+)
+```
+
+## Parameters
+
+<ParamField path="model_name" type="string" required>
+  Name of the model. Must match the preprocessed dataset in `logs/{model_name}/`.
+</ParamField>
+
+<ParamField path="f0_method" type="string" required>
+  Pitch extraction algorithm.
+  
+  **Options:**
+  - `"rmvpe"` - RMVPE (recommended, most accurate)
+  - `"crepe"` - CREPE full model (accurate but slower)
+  - `"crepe-tiny"` - CREPE tiny model (faster, less accurate)
+  - `"fcpe"` - FCPE with test-time augmentation
+</ParamField>
+
+<ParamField path="cpu_threads" type="integer" required>
+  Number of CPU threads for parallel processing.
+</ParamField>
+
+<ParamField path="gpu" type="string" required>
+  GPU device IDs separated by hyphens, or `-` for CPU-only.
+  
+  **Examples:** `"0"`, `"0-1"`, `"-"` for CPU
+</ParamField>
+
+<ParamField path="sample_rate" type="integer" required>
+  Sample rate of the preprocessed audio.
+  
+  **Options:** `32000`, `40000`, `48000`
+</ParamField>
+
+<ParamField path="vocoder_arch" type="string" required>
+  Vocoder architecture for config generation.
+  
+  **Options:** `"hifi_refine"`, `"hifi_gan"`, etc.
+</ParamField>
+
+<ParamField path="embedder_model" type="string" required>
+  Pre-trained embedder model for speaker representation.
+  
+  **Options:**
+  - `"contentvec"` - ContentVec (768-dim, recommended)
+  - `"spin_v1"` - Speech Spin v1
+  - `"spin_v2"` - Speech Spin v2
+  - `"custom"` - Custom embedder (requires `embedder_model_custom`)
+</ParamField>
+
+<ParamField path="embedder_model_custom" type="string" default={null}>
+  Path to custom embedder model checkpoint. Required if `embedder_model="custom"`.
+</ParamField>
+
+<ParamField path="include_mutes" type="integer" default={2}>
+  Number of silent samples per speaker ID to include in training.
+  
+  Helps model learn silence representation. Set to 0 to disable.
+</ParamField>
+
+## Response
+
+<ResponseField name="message" type="string">
+  Success message with model name.
+  
+  **Example:** `"Model my_voice_model extracted successfully."`
+</ResponseField>
+
+## Output Structure
+
+Extraction creates the following in `logs/{model_name}/`:
+
+```
+logs/
+└── {model_name}/
+    ├── f0/                     # Coarse F0 (quantized pitch)
+    │   ├── 0_0_0.wav.npy
+    │   └── ...
+    ├── f0_voiced/              # Full F0 (continuous pitch)
+    │   ├── 0_0_0.wav.npy
+    │   └── ...
+    ├── extracted/              # Speaker embeddings
+    │   ├── 0_0_0.npy
+    │   └── ...
+    ├── config.json             # Training configuration
+    ├── filelist.txt            # Training file list
+    └── model_info.json         # Updated with embedder info
+```
+
+## Extraction Pipeline
+
+### 1. Pitch Extraction (`extract.py:90-121`)
+
+Extracts F0 curves using selected pitch detection algorithm.
+
+#### FeatureInput Initialization
+
+```python
+class FeatureInput:
+    def __init__(self, f0_method="rmvpe", device="cpu"):
+        self.hop_size = 160      # 10ms at 16kHz
+        self.sample_rate = 16000
+        self.f0_bin = 256
+        self.f0_max = 1100.0    # Hz
+        self.f0_min = 50.0      # Hz
+        
+        if f0_method == "rmvpe":
+            self.model = RMVPE(
+                device=self.device,
+                sample_rate=self.sample_rate,
+                hop_size=self.hop_size
+            )
+        elif f0_method == "crepe":
+            self.model = CREPE(
+                device=self.device,
+                sample_rate=self.sample_rate,
+                hop_size=self.hop_size
+            )
+        # ...
+```
+
+#### F0 Computation
+
+```python
+def compute_f0(self, x, p_len=None):
+    if self.f0_method == "rmvpe":
+        f0 = self.model.get_f0(x, filter_radius=0.03)
+    elif self.f0_method == "crepe":
+        f0 = self.model.get_f0(x, self.f0_min, self.f0_max, p_len, "full")
+    elif self.f0_method == "fcpe":
+        f0 = self.model.get_f0(
+            x, p_len, 
+            filter_radius=0.006,
+            test_time_augmentation=True
+        )
+    return f0  # Shape: [T]
+```
+
+#### Coarse Quantization
+
+Converts continuous F0 to quantized mel-scale bins:
+
+```python
+def coarse_f0(self, f0):
+    # Convert Hz to mel scale
+    f0_mel = 1127.0 * np.log(1.0 + f0 / 700.0)
+    
+    # Quantize to bins
+    f0_mel = np.clip(
+        (f0_mel - self.f0_mel_min)
+        * (self.f0_bin - 2)
+        / (self.f0_mel_max - self.f0_mel_min)
+        + 1,
+        1,
+        self.f0_bin - 1,
+    )
+    return np.rint(f0_mel).astype(int)  # Shape: [T]
+```
+
+#### File Processing
+
+```python
+def process_file(self, file_info):
+    inp_path, opt_path_coarse, opt_path_full, _ = file_info
+    
+    # Load 16kHz audio
+    np_arr = load_audio_16k(inp_path)
+    
+    # Extract pitch
+    feature_pit = self.compute_f0(np_arr)
+    np.save(opt_path_full, feature_pit)  # Continuous F0
+    
+    # Quantize
+    coarse_pit = self.coarse_f0(feature_pit)
+    np.save(opt_path_coarse, coarse_pit)  # Quantized F0
+```
+
+### 2. Embedding Extraction (`extract.py:123-174`)
+
+Extracts speaker embeddings from audio using pre-trained models.
+
+#### Model Loading
+
+```python
+def process_file_embedding(files, embedder_model, embedder_model_custom, device, n_threads):
+    # Load embedder (ContentVec, Spin, etc.)
+    model = load_embedding(embedder_model, embedder_model_custom)
+    model = model.to(device).float()
+    model.eval()
+```
+
+#### Feature Extraction
+
+```python
+def worker(file_info):
+    wav_file_path, _, _, out_file_path = file_info
+    
+    # Load audio as tensor
+    feats = torch.from_numpy(load_audio_16k(wav_file_path))
+    feats = feats.to(device).float().view(1, -1)  # [1, T]
+    
+    # Extract embeddings
+    with torch.no_grad():
+        result = model(feats)["last_hidden_state"]  # [1, T, D]
+    
+    # Save embeddings
+    feats_out = result.squeeze(0).float().cpu().numpy()  # [T, D]
+    if not np.isnan(feats_out).any():
+        np.save(out_file_path, feats_out)
+```
+
+**Embedding Dimensions:**
+- ContentVec: `[T, 768]`
+- Spin v1: `[T, 768]`
+- Spin v2: `[T, 768]`
+
+Where `T` is the number of frames (depends on audio length).
+
+### 3. Config Generation (`preparing_files.py:11-18`)
+
+Copies vocoder-specific config template:
+
+```python
+def generate_config(sample_rate: int, model_path: str, vocoder_arch: str):
+    config_path = os.path.join(
+        "rvc", "configs", vocoder_arch, f"{sample_rate}.json"
+    )
+    config_save_path = os.path.join(model_path, "config.json")
+    
+    if not os.path.exists(config_save_path):
+        shutil.copyfile(config_path, config_save_path)
+```
+
+### 4. Filelist Generation (`preparing_files.py:20-94`)
+
+Creates training filelist mapping audio to features:
+
+```python
+def generate_filelist(model_path: str, sample_rate: int, include_mutes: int,
+                     embedder_model: str, vocoder_arch: str):
+    gt_wavs_dir = os.path.join(model_path, "sliced_audios")
+    feature_dir = os.path.join(model_path, "extracted")
+    f0_dir = os.path.join(model_path, "f0")
+    f0nsf_dir = os.path.join(model_path, "f0_voiced")
+    
+    # Find files with all features
+    gt_wavs_files = set(name.split(".")[0] for name in os.listdir(gt_wavs_dir))
+    feature_files = set(name.split(".")[0] for name in os.listdir(feature_dir))
+    f0_files = set(name.split(".")[0] for name in os.listdir(f0_dir))
+    f0nsf_files = set(name.split(".")[0] for name in os.listdir(f0nsf_dir))
+    
+    # Intersection: only files with complete features
+    names = gt_wavs_files & feature_files & f0_files & f0nsf_files
+    
+    options = []
+    sids = []
+    
+    for name in names:
+        sid = name.split("_")[0]  # Extract speaker ID
+        if sid not in sids:
+            sids.append(sid)
+        
+        # Format: audio|embedding|f0_coarse|f0_full|speaker_id
+        options.append(
+            f"{os.path.join(gt_wavs_dir, name)}.wav|"
+            f"{os.path.join(feature_dir, name)}.npy|"
+            f"{os.path.join(f0_dir, name)}.wav.npy|"
+            f"{os.path.join(f0nsf_dir, name)}.wav.npy|"
+            f"{sid}"
+        )
+```
+
+#### Mute Sample Injection
+
+Adds silent samples for silence modeling:
+
+```python
+if include_mutes > 0:
+    mute_folder = "mute" if embedder_model == "contentvec" else f"mute_{embedder_model}"
+    mute_base_path = os.path.join("logs", mute_folder)
+    
+    mute_audio_path = os.path.join(mute_base_path, "sliced_audios", f"mute{sample_rate}.wav")
+    mute_feature_path = os.path.join(mute_base_path, "extracted", "mute.npy")
+    mute_f0_path = os.path.join(mute_base_path, "f0", "mute.wav.npy")
+    mute_f0nsf_path = os.path.join(mute_base_path, "f0_voiced", "mute.wav.npy")
+    
+    # Add 'include_mutes' copies per speaker
+    for sid in sids * include_mutes:
+        options.append(
+            f"{mute_audio_path}|{mute_feature_path}|"
+            f"{mute_f0_path}|{mute_f0nsf_path}|{sid}"
+        )
+```
+
+#### Metadata Update
+
+```python
+# Save speaker count and vocoder arch
+data = {
+    "speakers_id": len(sids),
+    "vocoder_architecture": vocoder_arch,
+    "embedder_model": embedder_model
+}
+with open(os.path.join(model_path, "model_info.json"), "w") as f:
+    json.dump(data, f, indent=4)
+
+# Shuffle and save filelist
+shuffle(options)
+with open(os.path.join(model_path, "filelist.txt"), "w") as f:
+    f.write("\n".join(options))
+```
+
+## Multi-GPU Processing
+
+Feature extraction distributes work across GPUs:
+
+```python
+devices = [f"cuda:{idx}" for idx in gpu.split("-")]
+
+# Split files across devices
+with concurrent.futures.ProcessPoolExecutor(max_workers=len(devices)) as executor:
+    tasks = [
+        executor.submit(
+            process_files,
+            files[i::len(devices)],  # Every Nth file
+            f0_method,
+            devices[i],
+            threads // len(devices)
+        )
+        for i in range(len(devices))
+    ]
+    concurrent.futures.wait(tasks)
+```
+
+## Code Examples
+
+<CodeGroup>
+```python Basic Extraction
+from core import run_extract_script
+
+# Extract features with RMVPE
+result = run_extract_script(
+    model_name="my_voice_model",
+    f0_method="rmvpe",
+    cpu_threads=8,
+    gpu="0",
+    sample_rate=48000,
+    vocoder_arch="hifi_refine",
+    embedder_model="contentvec",
+    include_mutes=2
+)
+
+print(result)  # "Model my_voice_model extracted successfully."
+```
+
+```python Multi-GPU Extraction
+# Use multiple GPUs for faster processing
+result = run_extract_script(
+    model_name="multi_speaker_model",
+    f0_method="fcpe",  # FCPE with TTA
+    cpu_threads=16,
+    gpu="0-1-2",  # 3 GPUs
+    sample_rate=48000,
+    vocoder_arch="hifi_refine",
+    embedder_model="spin_v2",
+    include_mutes=3
+)
+```
+
+```python CPU-Only Extraction
+# Extract on CPU (slower)
+result = run_extract_script(
+    model_name="cpu_model",
+    f0_method="crepe-tiny",  # Faster CREPE variant
+    cpu_threads=16,
+    gpu="-",  # CPU mode
+    sample_rate=40000,
+    vocoder_arch="hifi_gan",
+    embedder_model="contentvec",
+    include_mutes=2
+)
+```
+
+```python Custom Embedder
+# Use custom embedder model
+result = run_extract_script(
+    model_name="custom_embedder_model",
+    f0_method="rmvpe",
+    cpu_threads=8,
+    gpu="0",
+    sample_rate=48000,
+    vocoder_arch="hifi_refine",
+    embedder_model="custom",
+    embedder_model_custom="./embedders/my_embedder.pt",
+    include_mutes=0  # No mute samples
+)
+```
+</CodeGroup>
+
+## Pitch Extraction Methods
+
+### RMVPE (Recommended)
+- **Accuracy:** Highest for singing voice
+- **Speed:** Fast with GPU
+- **Robustness:** Handles noise well
+- **Use case:** General purpose, singing
+
+### CREPE Full
+- **Accuracy:** Very high for clean speech
+- **Speed:** Slow
+- **Robustness:** Sensitive to noise
+- **Use case:** High-quality studio recordings
+
+### CREPE Tiny
+- **Accuracy:** Good
+- **Speed:** 5x faster than CREPE full
+- **Robustness:** Moderate
+- **Use case:** Quick testing, CPU extraction
+
+### FCPE
+- **Accuracy:** High with TTA enabled
+- **Speed:** Moderate
+- **Robustness:** Good
+- **Use case:** Production models requiring stability
+
+## Performance Considerations
+
+- **Pitch extraction:** GPU acceleration provides 5-10x speedup
+- **Embedding extraction:** Always benefits from GPU
+- **Multi-GPU:** Linear speedup with number of GPUs
+- **CPU threads:** Minimal impact on GPU workloads
+- **Memory:** Each GPU process requires ~2GB VRAM
+
+## Output File Formats
+
+### F0 Arrays
+```python
+# f0_voiced/{file}.npy - Continuous pitch
+f0_full = np.load("f0_voiced/0_0_0.wav.npy")  # Shape: [T]
+# Values: 0.0 (unvoiced) or Hz (voiced)
+
+# f0/{file}.npy - Quantized pitch
+f0_coarse = np.load("f0/0_0_0.wav.npy")  # Shape: [T]
+# Values: 1-255 (mel-scale bins)
+```
+
+### Embedding Arrays
+```python
+# extracted/{file}.npy - Speaker embeddings
+embeddings = np.load("extracted/0_0_0.npy")  # Shape: [T, 768]
+# T varies with audio length
+# 768 = embedding dimension (ContentVec/Spin)
+```
+
+### Filelist Format
+```
+path/to/audio.wav|path/to/embedding.npy|path/to/f0_coarse.npy|path/to/f0_full.npy|speaker_id
+```
+
+## Notes
+
+- All feature extraction uses 16kHz audio from `sliced_audios_16k/`
+- F0 extraction uses 10ms hop size (160 samples at 16kHz)
+- Embeddings are extracted at the same frame rate as F0
+- NaN values in embeddings cause file to be skipped
+- Files without complete features (audio + F0 + embedding) are excluded from filelist
+- Mute samples help model learn to generate silence during inference

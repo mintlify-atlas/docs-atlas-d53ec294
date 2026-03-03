@@ -1,0 +1,325 @@
+---
+title: Inference Parameters
+description: Complete parameter reference for voice conversion
+icon: sliders
+---
+
+Detailed documentation of all parameters available in the `run_infer_script` function (core.py:61).
+
+## Core Parameters
+
+<ParamField path="pitch" type="int" default="0">
+  Key for F0 up-sampling. Adjusts the pitch of the output audio.
+  
+  - Range: `-24` to `24` semitones
+  - Positive values increase pitch (higher voice)
+  - Negative values decrease pitch (lower voice)
+  - Default: `0` (no pitch shift)
+</ParamField>
+
+<ParamField path="filter_radius" type="int" default="3">
+  Radius for median filtering the F0 contour.
+  
+  - Range: `0` to `10`
+  - Values ≥ 3 apply median filtering to reduce breathiness
+  - Higher values = more aggressive smoothing
+  - Default: `3`
+  
+  <Note>Set to 0 to disable F0 filtering</Note>
+</ParamField>
+
+<ParamField path="index_rate" type="float" default="0.75">
+  Rate for index matching. Controls the influence of the FAISS index file on the output.
+  
+  - Range: `0.0` to `1.0`
+  - Higher values = stronger index influence (more accurate voice cloning)
+  - Lower values = reduced index influence (may reduce artifacts)
+  - Default: `0.75`
+  
+  <Note>Lower values can help reduce artifacts but may result in less accurate voice cloning</Note>
+</ParamField>
+
+<ParamField path="volume_envelope" type="int" default="1">
+  RMS mix rate. Controls blending of the output's volume envelope.
+  
+  - Range: `0` to `1`
+  - `1` = fully use output envelope
+  - `0` = fully use input envelope
+  - Default: `1`
+</ParamField>
+
+<ParamField path="protect" type="float" default="0.5">
+  Protection rate for voiceless consonants and breathing sounds.
+  
+  - Range: `0.0` to `0.5`
+  - `0.5` = maximum protection (prevents artifacts on consonants)
+  - `0.0` = no protection (stronger index effect)
+  - Default: `0.5`
+  
+  Protects distinct consonants and breathing sounds to prevent electro-acoustic tearing and other artifacts. Reducing this value might decrease protection while potentially mitigating the indexing effect.
+</ParamField>
+
+## F0 Extraction
+
+<ParamField path="f0_method" type="string" default="rmvpe">
+  Method for fundamental frequency (F0) extraction.
+  
+  Available methods:
+  - `rmvpe` (recommended) - Best balance of speed and accuracy
+  - `fcpe` - Fast, good quality
+  - `crepe` - High accuracy, slower
+  - `crepe-tiny` - Faster CREPE variant
+  
+  Default: `rmvpe`
+</ParamField>
+
+<ParamField path="f0_file" type="string" default="None">
+  Path to external F0 file. Allows using pre-computed pitch values.
+  
+  Format: CSV file with comma-separated F0 values per line
+  
+  Example:
+  ```
+  110.0,112.5,115.0
+  120.0,118.5,116.0
+  ```
+</ParamField>
+
+<ParamField path="f0_autotune" type="bool" default="false">
+  Apply autotune to the F0 contour.
+  
+  - `true` = Snap pitches to nearest chromatic note
+  - `false` = Use natural pitch variation
+  
+  Recommended for singing conversions.
+</ParamField>
+
+<ParamField path="f0_autotune_strength" type="float" default="1.0">
+  Autotune strength. Controls how strongly pitches snap to the chromatic grid.
+  
+  - Range: `0.0` to `1.0`
+  - `1.0` = Full snap to chromatic notes
+  - `0.0` = No autotune effect
+  - Default: `1.0`
+  
+  Only applies when `f0_autotune` is enabled.
+</ParamField>
+
+## File Paths
+
+<ParamField path="input_path" type="string" required>
+  Full path to the input audio file.
+  
+  Supported formats: WAV, MP3, FLAC, OGG, OPUS, M4A, MP4, AAC, ALAC, WMA, AIFF, WEBM, AC3
+</ParamField>
+
+<ParamField path="output_path" type="string" required>
+  Full path to the output audio file.
+  
+  The file extension will be replaced based on `export_format`.
+</ParamField>
+
+<ParamField path="pth_path" type="string" required>
+  Full path to the RVC model file (.pth or .uvmp).
+</ParamField>
+
+<ParamField path="index_path" type="string" required>
+  Full path to the index file (.index).
+  
+  The path will automatically replace "trained" with "added" if present.
+</ParamField>
+
+## Processing Options
+
+<ParamField path="split_audio" type="bool" default="false">
+  Split audio into chunks before inference.
+  
+  - `true` = Process audio in segments (better for long files)
+  - `false` = Process entire audio at once
+  
+  Improves quality for longer audio files by processing in smaller segments.
+</ParamField>
+
+<ParamField path="clean_audio" type="bool" default="false">
+  Clean output audio using noise reduction.
+  
+  - `true` = Apply noise reduction
+  - `false` = No noise reduction
+  
+  Recommended for speech conversions.
+</ParamField>
+
+<ParamField path="clean_strength" type="float" default="0.5">
+  Intensity of audio cleaning.
+  
+  - Range: `0.0` to `1.0`
+  - Higher values = stronger cleaning (more compressed sound)
+  - Default: `0.5`
+  
+  Only applies when `clean_audio` is enabled.
+</ParamField>
+
+<ParamField path="export_format" type="string" default="WAV">
+  Output audio format.
+  
+  Options:
+  - `WAV` - Lossless, large file size
+  - `MP3` - Lossy compression, small file size
+  - `FLAC` - Lossless compression
+  - `OGG` - Lossy compression
+  - `M4A` - Lossy compression
+  
+  Default: `WAV`
+</ParamField>
+
+## Embedder Model
+
+<ParamField path="embedder_model" type="string" default="contentvec">
+  Model used for speaker embedding extraction.
+  
+  Options:
+  - `contentvec` (recommended) - General purpose
+  - `spin_v1` - Alternative embedder
+  - `spin_v2` - Newer embedder version
+  - `custom` - Use custom embedder (requires `embedder_model_custom`)
+  
+  Default: `contentvec`
+</ParamField>
+
+<ParamField path="embedder_model_custom" type="string" default="None">
+  Path to custom embedder model.
+  
+  Only used when `embedder_model` is set to "custom".
+</ParamField>
+
+## Formant Shifting
+
+Formant shifting adjusts the vocal timbre without changing pitch.
+
+<ParamField path="formant_shifting" type="bool" default="false">
+  Enable formant shifting.
+  
+  - `true` = Apply formant manipulation
+  - `false` = No formant changes
+</ParamField>
+
+<ParamField path="formant_qfrency" type="float" default="1.0">
+  Formant frequency multiplier.
+  
+  - Range: `0.5` to `2.0`
+  - `> 1.0` = Higher formants (younger/brighter sound)
+  - `< 1.0` = Lower formants (older/darker sound)
+  - `1.0` = No change
+  
+  Controls the frequency of formants without affecting pitch.
+</ParamField>
+
+<ParamField path="formant_timbre" type="float" default="1.0">
+  Formant timbre adjustment.
+  
+  - Range: `0.5` to `2.0`
+  - Adjusts the character of the voice
+  - `1.0` = No change
+  
+  Controls the timbre characteristics of the formant shift.
+</ParamField>
+
+## Advanced Options
+
+<ParamField path="resample_sr" type="int" default="0">
+  Resample output to specified sample rate.
+  
+  - `0` = Use model's default sample rate
+  - Any value ≥ 16000 = Resample to that rate
+  
+  Common values: 22050, 24000, 44100, 48000
+</ParamField>
+
+<ParamField path="sid" type="int" default="0">
+  Speaker ID for multi-speaker models.
+  
+  - Range: `0` to `n-1` (where n is the number of speakers)
+  - Default: `0`
+  
+  Only relevant for models trained on multiple speakers.
+</ParamField>
+
+<ParamField path="seed" type="int" default="0">
+  Seed for randomization of noise during inference.
+  
+  - `0` = Random seed (different output each time)
+  - Any other value = Fixed seed (reproducible output)
+  
+  Default: `0`
+</ParamField>
+
+<ParamField path="uvmp_submodel" type="string" default="None">
+  Sub-model name for .uvmp multi-model files.
+  
+  Required when using .uvmp files that contain multiple speaker models. Specifies which speaker to use.
+</ParamField>
+
+<ParamField path="post_process" type="bool" default="false">
+  Enable post-processing effects.
+  
+  When enabled, applies effects specified in post-processing parameters (reverb, pitch_shift, limiter, etc.).
+  
+  See [Post-Processing](/inference/post-processing) for details.
+</ParamField>
+
+## Usage Example
+
+<CodeGroup>
+```python Python
+from core import run_infer_script
+
+message, output_file = run_infer_script(
+    pitch=2,
+    filter_radius=3,
+    index_rate=0.75,
+    volume_envelope=1,
+    protect=0.5,
+    f0_method="rmvpe",
+    input_path="input.wav",
+    output_path="output.wav",
+    pth_path="models/my_model.pth",
+    index_path="models/my_model.index",
+    split_audio=True,
+    f0_autotune=False,
+    f0_autotune_strength=1.0,
+    clean_audio=True,
+    clean_strength=0.7,
+    export_format="WAV",
+    f0_file=None,
+    embedder_model="contentvec",
+    embedder_model_custom=None,
+    formant_shifting=False,
+    formant_qfrency=1.0,
+    formant_timbre=1.0,
+    post_process=False,
+    sid=0,
+    seed=0,
+    uvmp_submodel=None
+)
+
+print(message)
+```
+
+```bash CLI
+python core.py infer \
+  --pitch 2 \
+  --filter_radius 3 \
+  --index_rate 0.75 \
+  --volume_envelope 1 \
+  --protect 0.5 \
+  --f0_method rmvpe \
+  --input_path input.wav \
+  --output_path output.wav \
+  --pth_path models/my_model.pth \
+  --index_path models/my_model.index \
+  --split_audio True \
+  --clean_audio True \
+  --clean_strength 0.7 \
+  --export_format WAV
+```
+</CodeGroup>

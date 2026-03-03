@@ -1,0 +1,461 @@
+---
+title: Training Monitoring
+description: Monitor training progress with TensorBoard
+---
+
+## Overview
+
+Codename RVC Fork integrates TensorBoard for comprehensive training monitoring. All losses, metrics, and generated audio samples are logged in real-time.
+
+## TensorBoard Integration
+
+TensorBoard logging is initialized at the start of training (`rvc/train/train.py:861-878`):
+
+```python
+if rank == 0:
+    writer_eval = SummaryWriter(
+        log_dir=os.path.join(experiment_dir, "eval"),
+        flush_secs=86400,  # Flush every 24 hours
+        purge_step=global_step
+    )
+    
+    block_tensorboard_flush_on_exit(writer_eval)
+    
+    if global_step != 0:
+        print(f"[INIT] TensorBoard writer initialized. Purging logs after step: {global_step}")
+    else:
+        print(f"[INIT] TensorBoard writer initialized.")
+```
+
+## Log Directory Structure
+
+Logs are stored in:
+
+```
+logs/<model_name>/
+  ├── eval/                    # TensorBoard events
+  │   └── events.out.tfevents.*
+  ├── G_<steps>.pth           # Generator checkpoints
+  ├── D_<steps>.pth           # Discriminator checkpoints
+  ├── <model>_<epoch>e_<steps>s.pth  # Small weight models
+  └── added_*.index           # Feature index
+```
+
+## Launching TensorBoard
+
+### Method 1: Batch Script (Windows)
+
+Place `run_tensorboard_in_model_folder.bat` in the logs folder and enter your model's path.
+
+If the port is blocked:
+
+```cmd
+netsh advfirewall firewall add rule name="Open Port 25565" dir=in action=allow protocol=TCP localport=25565
+```
+
+### Method 2: Manual Command
+
+```bash
+tensorboard --logdir="logs/<model_name>" --bind_all
+```
+
+Access at: `http://localhost:6006`
+
+### Method 3: UI Launch
+
+From the Gradio interface:
+
+```python
+from core import run_tensorboard_script
+run_tensorboard_script()
+```
+
+Implementation (`core.py:724-725`):
+
+```python
+def run_tensorboard_script():
+    launch_tensorboard_pipeline()
+```
+
+## Loss Logging
+
+Codename RVC Fork uses a **dual logging system** for comprehensive loss tracking:
+
+### 1. Per-Epoch Average Loss
+
+The main loss logging mechanism provides epoch-level averages.
+
+**Tracked from** `rvc/train/train.py:1046-1050`:
+
+```python
+if not from_scratch:
+    # Tensors init for averaged losses:
+    if vocoder in ["RingFormer_v1", "RingFormer_v2"]:
+        tensor_count = 7
+    else:
+        tensor_count = 6
+    epoch_loss_tensor = torch.zeros(tensor_count, device=device)
+    num_batches_in_epoch = 0
+```
+
+**Accumulated during training** (lines 1230-1240):
+
+```python
+if not from_scratch:
+    # Loss accumulation for epoch-avg
+    epoch_loss_tensor[0].add_(loss_disc.detach())
+    epoch_loss_tensor[1].add_(loss_adv.detach())
+    epoch_loss_tensor[2].add_(loss_gen_total.detach())
+    epoch_loss_tensor[3].add_(loss_fm.detach())
+    epoch_loss_tensor[4].add_(loss_mel.detach())
+    epoch_loss_tensor[5].add_(loss_kl.detach())
+    
+    if vocoder in ["RingFormer_v1", "RingFormer_v2"]:
+        epoch_loss_tensor[6].add_(loss_sd.detach())
+```
+
+**Logged at epoch completion** (lines 1363-1416):
+
+```python
+if global_step % len(train_loader) == 0 and not from_scratch:
+    # Calculate the avg epoch loss:
+    avg_epoch_loss = epoch_loss_tensor / num_batches_in_epoch
+    
+    # metrics dict
+    scalar_dict_avg = {
+        "loss_avg/loss_disc": avg_epoch_loss[0].item(),
+        "loss_avg/loss_adv": avg_epoch_loss[1].item(),
+        "loss_avg/loss_gen_total": avg_epoch_loss[2].item(),
+        "loss_avg/loss_fm": avg_epoch_loss[3].item(),
+        "loss_avg/loss_mel": avg_epoch_loss[4].item(),
+        "loss_avg/loss_kl": avg_epoch_loss[5].item(),
+        "learning_rate/lr_d": lr_d,
+        "learning_rate/lr_g": lr_g,
+    }
+    if vocoder in ["RingFormer_v1", "RingFormer_v2"]:
+        scalar_dict_avg.update({"loss_avg/loss_sd": avg_epoch_loss[6].item()})
+    
+    summarize(writer=writer, global_step=global_step, scalars=scalar_dict_avg)
+    flush_writer(writer, rank)
+    num_batches_in_epoch = 0
+    epoch_loss_tensor.zero_()
+```
+
+### 2. Rolling Average Loss (Long-Term Trend)
+
+A rolling average over N steps provides smoother long-term trends.
+
+**Configuration** (`rvc/train/train.py:1052-1063`):
+
+```python
+avg_rolling_cache = {
+    "grad_norm_d": deque(maxlen=rolling_loss_steps),
+    "grad_norm_g": deque(maxlen=rolling_loss_steps),
+    "loss_disc": deque(maxlen=rolling_loss_steps),
+    "loss_adv": deque(maxlen=rolling_loss_steps),
+    "loss_gen_total": deque(maxlen=rolling_loss_steps),
+    "loss_fm": deque(maxlen=rolling_loss_steps),
+    "loss_mel": deque(maxlen=rolling_loss_steps),
+    "loss_kl": deque(maxlen=rolling_loss_steps),
+}
+if vocoder in ["RingFormer_v1", "RingFormer_v2"]:
+    avg_rolling_cache["loss_sd"] = deque(maxlen=rolling_loss_steps)
+```
+
+**Accumulated per step** (lines 1254-1264):
+
+```python
+# Losses:
+avg_rolling_cache["loss_disc"].append(loss_disc.detach())
+avg_rolling_cache["loss_adv"].append(loss_adv.detach()) 
+avg_rolling_cache["loss_gen_total"].append(loss_gen_total.detach())
+avg_rolling_cache["loss_fm"].append(loss_fm.detach())
+avg_rolling_cache["loss_mel"].append(loss_mel.detach())
+avg_rolling_cache["loss_kl"].append(loss_kl.detach())
+if "loss_sd" in avg_rolling_cache:
+    avg_rolling_cache["loss_sd"].append(loss_sd.detach())
+```
+
+**Logged every N steps** (lines 1267-1289):
+
+```python
+if rank == 0 and global_step % rolling_loss_steps == 0:
+    scalar_dict_rolling = {}
+    
+    # Learning rate retrieval for rolling logging
+    if from_scratch:
+        scalar_dict_rolling.update({
+            "learning_rate/lr_d": optim_d.param_groups[0]["lr"],
+            "learning_rate/lr_g": optim_g.param_groups[0]["lr"],
+        })
+    
+    # logging rolling averages
+    for key, queue in avg_rolling_cache.items():
+        if len(queue) > 0:
+            # determine loss or grad category
+            category = "loss" if "loss" in key else "grad"
+            # dynamic labeling
+            label = f"{category}_avg_{rolling_loss_steps}/{key}_{rolling_loss_steps}"
+            # Calculate mean
+            val = torch.stack(list(queue)).mean().item() if torch.is_tensor(queue[0]) else sum(queue)/len(queue)
+            scalar_dict_rolling[label] = val
+    
+    summarize(writer=writer, global_step=global_step, scalars=scalar_dict_rolling)
+    flush_writer(writer, rank)
+```
+
+<Note>
+  **Default:** Rolling average computed over **50 steps** (configurable via `rolling_loss_steps`).
+</Note>
+
+## Logged Metrics
+
+### Training Losses
+
+<ParamField path="loss_avg/loss_disc" type="float">
+  **Discriminator Loss** - How well D distinguishes real from fake audio.
+  
+  Should stabilize but not reach zero (indicates mode collapse).
+</ParamField>
+
+<ParamField path="loss_avg/loss_adv" type="float">
+  **Adversarial Loss** - Generator's ability to fool the discriminator.
+  
+  Should decrease over time as G improves.
+</ParamField>
+
+<ParamField path="loss_avg/loss_gen_total" type="float">
+  **Total Generator Loss** - Sum of all generator loss components.
+  
+  Primary metric for generator performance.
+</ParamField>
+
+<ParamField path="loss_avg/loss_fm" type="float">
+  **Feature Matching Loss** - Matches discriminator feature representations.
+  
+  Helps stabilize training and improve quality.
+</ParamField>
+
+<ParamField path="loss_avg/loss_mel" type="float">
+  **Spectral Loss** - L1 Mel, Multi-Scale Mel, or Multi-Res STFT.
+  
+  Should steadily decrease. Lower = better spectral similarity.
+</ParamField>
+
+<ParamField path="loss_avg/loss_kl" type="float">
+  **KL Divergence Loss** - Regularizes the latent space.
+  
+  Prevents posterior collapse. Should stabilize around 0.1-0.3.
+</ParamField>
+
+<ParamField path="loss_avg/loss_sd" type="float">
+  **Spectral Distance Loss** - RingFormer vocoder only.
+  
+  Combined phase and magnitude loss for STFT-based vocoder.
+</ParamField>
+
+### Gradient Norms
+
+<ParamField path="grad_norm_g" type="float">
+  **Generator Gradient Norm** - Magnitude of generator gradients.
+  
+  Monitor for exploding/vanishing gradients.
+</ParamField>
+
+<ParamField path="grad_norm_d" type="float">
+  **Discriminator Gradient Norm** - Magnitude of discriminator gradients.
+  
+  Should remain stable throughout training.
+</ParamField>
+
+### Learning Rates
+
+<ParamField path="learning_rate/lr_g" type="float">
+  **Generator Learning Rate** - Current LR for generator optimizer.
+</ParamField>
+
+<ParamField path="learning_rate/lr_d" type="float">
+  **Discriminator Learning Rate** - Current LR for discriminator optimizer.
+</ParamField>
+
+### Quality Metrics
+
+<ParamField path="Metric/Mel_Spectrogram_Similarity" type="percentage">
+  **Mel Similarity** - Percentage similarity between generated and ground truth mel spectrograms.
+  
+  Logged at every epoch. Higher is better (100% = perfect match).
+  
+  From `rvc/train/train.py:1354-1356`:
+  ```python
+  mel_similarity = mel_spec_similarity(y_hat_mel, y_mel)
+  print(f'Mel Spectrogram Similarity: {mel_similarity:.2f}%')
+  writer.add_scalar('Metric/Mel_Spectrogram_Similarity', mel_similarity, global_step)
+  ```
+</ParamField>
+
+## Audio and Image Logging
+
+At each `epoch_save_frequency` interval:
+
+### Generated Audio Samples
+
+```python
+# Inferencing on reference sample
+o = eval_infer(net_g, reference)
+audio_dict = {f"gen/audio_{epoch}e_{global_step}s": o[0, :, :]}
+```
+
+**Logged to:** `gen/audio_<epoch>e_<steps>s`
+
+Listening to these samples helps assess subjective quality.
+
+### Mel Spectrograms
+
+```python
+image_dict = {
+    "slice/mel_org": plot_spectrogram_to_numpy(y_mel[0].detach().cpu().to(plot_dtype).numpy()),
+    "slice/mel_gen": plot_spectrogram_to_numpy(y_hat_mel[0].detach().cpu().to(plot_dtype).numpy()),
+    "all/mel": plot_spectrogram_to_numpy(mel[0].detach().cpu().to(plot_dtype).numpy()),
+}
+```
+
+**Logged to:**
+- `slice/mel_org`: Ground truth mel spectrogram
+- `slice/mel_gen`: Generated mel spectrogram
+- `all/mel`: Full input mel spectrogram
+
+Visual comparison helps identify spectral artifacts.
+
+## Pretrain Preview Mode
+
+When training from scratch (`from_scratch = True`), a special preview mode generates audio samples more frequently.
+
+**Configuration** (`rvc/train/train.py:168-169`):
+
+```python
+pretrain_preview = True
+pretrain_preview_interval = 100  # Measured in steps
+```
+
+**Logging** (lines 1291-1302):
+
+```python
+if from_scratch and pretrain_preview and rank == 0 and global_step % pretrain_preview_interval == 0:
+    print(f"    ██████  Generating pretrain-preview at step: {global_step}...")
+    o = eval_infer(net_g, reference)
+    audio_dict = {f"gen/audio_pretrain_{global_step}s": o[0, :, :]}
+    summarize(
+        writer=writer,
+        global_step=global_step,
+        audios=audio_dict,
+        audio_sample_rate=config.data.sample_rate,
+    )
+    flush_writer(writer, rank)
+    torch.cuda.empty_cache()
+```
+
+Generates audio every 100 steps to monitor early training progress.
+
+## Validation Metrics
+
+When `use_validation = True`, additional metrics are logged:
+
+- `validation/loss/mel_l1`: L1 Mel loss on validation set
+- `validation/loss/mrstft`: Multi-resolution STFT loss
+- `validation/score/pesq`: PESQ score (speech quality)
+- `validation/score/si_sdr`: SI-SDR score (signal distortion)
+
+See the [Validation documentation](/training/validation) for details.
+
+## Experimental: Weight Trajectory Visualization
+
+<Warning>
+  **Experimental Feature** - Disabled by default.
+</Warning>
+
+Tracks and visualizes model weight trajectory using PCA.
+
+**Enable** (lines 175, 868-871):
+
+```python
+use_trajectory = True  # Set to True to enable
+
+if use_trajectory:
+    trajectory_tracker = WeightTrajectoryVisualizer(history_limit=100)
+```
+
+**Logged at epoch save points** (lines 1433-1440):
+
+```python
+if trajectory_tracker is not None:
+    # Update tracker with current model weights
+    trajectory_tracker.update(net_g, epoch)
+    # Get the PCA image
+    traj_img = trajectory_tracker.get_plot()
+    # Log to TensorBoard
+    if traj_img is not None:
+        writer.add_image("Training/Weight_Trajectory", traj_img, global_step, dataformats='HWC')
+```
+
+## Flush Behavior
+
+TensorBoard writer flushing is carefully managed:
+
+**Flush function** (`rvc/train/utils.py:255-257`):
+
+```python
+def flush_writer(writer, rank):
+    if rank == 0 and writer is not None:
+        writer.flush()
+```
+
+**Emergency exit protection** (`rvc/train/utils.py:266-276`):
+
+```python
+def block_tensorboard_flush_on_exit(writer):
+    def handler(signum, frame):
+        print("[Warning] Training interrupted. Skipping flush to avoid partial logs.")
+        try:
+            writer.close()
+        except:
+            pass
+        os._exit(1)
+    
+    signal.signal(signal.SIGINT, handler)
+    signal.signal(signal.SIGTERM, handler)
+```
+
+Prevents corruption when training is forcefully stopped.
+
+## Best Practices
+
+<Note>
+  **Monitor these regularly:**
+  
+  1. **Total Generator Loss** - Primary training metric
+  2. **Mel Similarity** - Quality indicator
+  3. **Generated Audio Samples** - Subjective quality check
+  4. **KL Loss** - Should stabilize, not collapse to zero
+  5. **Gradient Norms** - Watch for instability
+</Note>
+
+<Warning>
+  **Warning signs:**
+  
+  - Sudden spikes in losses
+  - Gradient norms exceeding 1000
+  - KL loss collapsing to near-zero
+  - Mel similarity decreasing over time
+  - Audio samples degrading in quality
+</Warning>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Validation" icon="check-circle" href="/training/validation">
+    Learn about validation metrics
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/training/configuration">
+    View all training options
+  </Card>
+</CardGroup>

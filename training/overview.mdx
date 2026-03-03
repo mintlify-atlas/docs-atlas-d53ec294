@@ -1,0 +1,156 @@
+---
+title: Training Overview
+description: Understanding the Codename RVC Fork training pipeline
+---
+
+## Introduction
+
+The training pipeline in Codename RVC Fork is designed to fine-tune voice conversion models using a multi-stage workflow. This guide explains the complete training process, from dataset preparation to model export.
+
+## Training Pipeline Workflow
+
+The training process follows three main stages:
+
+<Steps>
+  <Step title="Preprocess">
+    Prepare your dataset by slicing audio files, applying normalization, and optionally removing silence or noise.
+  </Step>
+  
+  <Step title="Extract">
+    Extract pitch (f0) and speaker embeddings (features) from the preprocessed audio files.
+  </Step>
+  
+  <Step title="Train">
+    Train the model using the extracted features with configurable hyperparameters.
+  </Step>
+</Steps>
+
+## Core Components
+
+### Generator and Discriminator
+
+RVC training uses a GAN (Generative Adversarial Network) architecture:
+
+- **Generator (G)**: Synthesizes audio from input features
+  - Text/Phoneme encoder
+  - Posterior encoder
+  - Flow-based decoder
+  - Vocoder (HiFi-GAN, RefineGAN, RingFormer, or PCPH-GAN)
+
+- **Discriminator (D)**: Distinguishes real from generated audio
+  - Multi-Period Discriminator (MPD)
+  - Multi-Scale Discriminator (MSD)
+  - Multi-Resolution Discriminator (MRD) for advanced vocoders
+
+### Pretrained Models
+
+**Pretrained models are required** for effective training. Each architecture and sample rate combination requires dedicated pretrains:
+
+<Note>
+  **HiFi-GAN (RVC Architecture)**
+  - Original RVC architecture with MPD + MSD
+  - Auto-downloaded on first launch
+  - Available for: 32kHz, 40kHz, 48kHz
+  - Cross-compatible with RVC, Applio, and this fork
+</Note>
+
+<Note>
+  **RefineGAN (Fork/Applio Architecture)**
+  - Custom architecture with refined discriminators
+  - Pretrains available via Discord server
+  - Compatible with this fork and Applio only
+</Note>
+
+<Warning>
+  **RingFormer and PCPH-GAN** currently have limited or no pretrained models available. These are experimental architectures.
+</Warning>
+
+## Training Script Execution
+
+The training is executed via `rvc/train/train.py` with the following command-line arguments (from `core.py:511-607`):
+
+```python
+python rvc/train/train.py \
+  model_name \
+  epoch_save_frequency \
+  total_epoch_count \
+  pretrainG \
+  pretrainD \
+  gpu \
+  batch_size \
+  sample_rate \
+  save_only_latest_net_models \
+  save_weight_models \
+  use_warmup \
+  warmup_duration \
+  cleanup \
+  vocoder \
+  architecture \
+  optimizer \
+  adversarial_loss \
+  use_checkpointing \
+  use_tf32 \
+  use_benchmark \
+  use_deterministic \
+  spectral_loss \
+  lr_scheduler \
+  exp_decay_gamma \
+  use_validation \
+  use_kl_annealing \
+  kl_annealing_cycle_duration \
+  vits2_mode \
+  rolling_loss_steps \
+  use_tstp \
+  use_custom_lr \
+  custom_lr_g \
+  custom_lr_d
+```
+
+## Training Loop
+
+The main training loop (`rvc/train/train.py:970-1542`) performs:
+
+1. **Data Loading**: Loads batches from the dataset with distributed bucketing
+2. **Forward Pass**: Generates audio from input features
+3. **Discriminator Training**: Updates D to distinguish real/fake audio
+4. **Generator Training**: Updates G to fool the discriminator
+5. **Loss Calculation**: Computes multiple loss components
+6. **Checkpointing**: Saves models at specified intervals
+7. **Validation** (optional): Evaluates model on hold-out data
+
+### Loss Components
+
+The training optimizes multiple loss functions:
+
+- **Adversarial Loss**: GAN loss (LSGAN, Hinge, or TPRLS)
+- **Feature Matching Loss**: Matches discriminator feature representations
+- **Spectral Loss**: L1 Mel, Multi-Scale Mel, or Multi-Res STFT
+- **KL Divergence Loss**: Regularizes the latent space (can be annealed)
+- **Phase/Magnitude Loss**: For RingFormer vocoder only
+
+## Model Output
+
+Training produces several outputs in `logs/<model_name>/`:
+
+- `G_<steps>.pth`: Generator checkpoints
+- `D_<steps>.pth`: Discriminator checkpoints  
+- `<model_name>_<epoch>e_<steps>s.pth`: Small weight models (for inference)
+- `added_<index_algorithm>.index`: Feature index for inference
+- `eval/`: TensorBoard logs
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Dataset Preparation" icon="folder" href="/training/dataset-preparation">
+    Learn how to prepare your audio dataset
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/training/configuration">
+    Explore all training configuration options
+  </Card>
+  <Card title="Monitoring" icon="chart-line" href="/training/monitoring">
+    Track training progress with TensorBoard
+  </Card>
+  <Card title="Validation" icon="check-circle" href="/training/validation">
+    Understand validation metrics
+  </Card>
+</CardGroup>

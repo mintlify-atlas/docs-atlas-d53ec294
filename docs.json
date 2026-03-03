@@ -1,122 +1,115 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "Codename RVC Fork",
+  "theme": "almond",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#9B59B6",
+    "light": "#BB8FCE",
+    "dark": "#6C3483"
   },
-  "favicon": "/favicon.svg",
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/codename0og/codename-rvc-fork-4"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/codename0og/codename-rvc-fork-4"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Get Started",
             "pages": [
               "index",
-              "quickstart",
-              "development"
+              "installation",
+              "quickstart"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Core Concepts",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "concepts/architecture",
+              "concepts/vocoders",
+              "concepts/embedders",
+              "concepts/preprocessing"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Training",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
+              "training/overview",
+              "training/dataset-preparation",
+              "training/configuration",
+              "training/optimizers",
+              "training/validation",
+              "training/monitoring"
             ]
           },
           {
-            "group": "AI tools",
+            "group": "Inference",
             "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "inference/voice-conversion",
+              "inference/parameters",
+              "inference/post-processing",
+              "inference/tts"
+            ]
+          },
+          {
+            "group": "Advanced Features",
+            "pages": [
+              "advanced/custom-vocoders",
+              "advanced/experimental-features",
+              "advanced/model-blending",
+              "advanced/tensorboard"
+            ]
+          },
+          {
+            "group": "Utilities",
+            "pages": [
+              "utilities/audio-analyzer",
+              "utilities/f0-extraction",
+              "utilities/model-tools"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "API Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "Core API",
             "pages": [
-              "api-reference/introduction"
+              "api/voice-converter",
+              "api/pipeline",
+              "api/config"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "Training API",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "api/training/train",
+              "api/training/preprocess",
+              "api/training/extract",
+              "api/training/losses"
+            ]
+          },
+          {
+            "group": "Models",
+            "pages": [
+              "api/models/synthesizers",
+              "api/models/generators",
+              "api/models/discriminators",
+              "api/models/embedders"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

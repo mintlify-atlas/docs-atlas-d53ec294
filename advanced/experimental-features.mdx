@@ -1,0 +1,385 @@
+---
+title: Experimental features
+description: Cutting-edge features that may be unstable or subject to change
+---
+
+<Warning>
+**Use experimental features at your own risk**
+
+From the README:
+
+> If you don't understand what it does, what it brings or how it works? preferably don't use it.
+>
+> Certain features / currently chosen params can be potentially unstable or broken and are a subject to change.
+>
+> Not all experimental features gonna reach "stable" status.
+>
+> Some experimental things might disappear at some point if deemed too unstable / not worth it.
+</Warning>
+
+Codename RVC Fork includes several experimental features that push the boundaries of voice conversion quality and training efficiency. These features are in active development and may change or be removed in future versions.
+
+## Adversarial loss functions
+
+The fork supports three different adversarial loss formulations beyond the standard LSGAN used in vanilla RVC.
+
+### LSGAN (default, stable)
+
+Least Squares GAN loss - the safe, battle-tested option from original RVC.
+
+```python
+# From rvc/train/losses.py
+def discriminator_loss(disc_real_outputs, disc_generated_outputs):
+    loss = 0
+    for dr, dg in zip(disc_real_outputs, disc_generated_outputs):
+        r_loss = torch.mean((1 - dr) ** 2)
+        g_loss = torch.mean(dg**2)
+        loss += r_loss + g_loss
+    return loss
+
+def generator_loss(disc_outputs):
+    loss = 0
+    for dg in disc_outputs:
+        l = torch.mean((1 - dg) ** 2)
+        loss += l
+    return loss
+```
+
+**Use when:**
+- Training production models
+- You want stable, predictable convergence
+- This is your first RVC model
+
+### Hinge loss (experimental)
+
+Hinge loss provides sharper discriminator gradients.
+
+```python
+# From rvc/train/losses.py:78
+class HingeAdversarialLoss(nn.Module):
+    def __init__(self):
+        super().__init__()
+
+    def forward(self, fake_scores, real_scores=None):
+        if real_scores is not None:
+            # Discriminator loss
+            real_loss = torch.mean(F.relu(1.0 - real_scores))
+            fake_loss = torch.mean(F.relu(1.0 + fake_scores))
+            return real_loss + fake_loss
+        else:
+            # Generator loss
+            return -torch.mean(fake_scores)
+```
+
+**Use when:**
+- You want faster convergence
+- Training on high-quality, clean datasets
+- You have experience monitoring training stability
+
+**Risks:**
+- Can lead to mode collapse
+- May require lower learning rates
+- Less forgiving with noisy datasets
+
+### TPRLS (experimental)
+
+Two-Phase Relativistic Loss - experimental relative discriminator approach.
+
+```python
+# From rvc/train/losses.py
+def discriminator_loss_v2(disc_real_outputs, disc_generated_outputs):
+    loss = 0
+    for dr, dg in zip(disc_real_outputs, disc_generated_outputs):
+        r_loss = torch.mean((1 - (dr - torch.mean(dg))) ** 2)
+        g_loss = torch.mean((-1 - (dg - torch.mean(dr))) ** 2)
+        loss += r_loss + g_loss
+    return loss
+
+def generator_loss_v2(disc_real_outputs, disc_generated_outputs):
+    loss = 0
+    for dr, dg in zip(disc_real_outputs, disc_generated_outputs):
+        r_loss = torch.mean((1 - (dg - torch.mean(dr))) ** 2)
+        g_loss = torch.mean((-1 - (dr - torch.mean(dg))) ** 2)
+        loss += r_loss + g_loss
+    return loss
+```
+
+**Use when:**
+- Experimenting with research ideas
+- You have ablation study infrastructure
+- Training on very large datasets (10+ hours)
+
+**Risks:**
+- Highly experimental, may not converge
+- Requires careful hyperparameter tuning
+- No stability guarantees
+
+## Spectral loss options
+
+Multiple spectral reconstruction losses are available beyond the standard L1 mel loss.
+
+### Multi-scale mel spectrogram loss
+
+Computes mel loss at multiple scales for better frequency coverage.
+
+```python
+# From rvc/train/mel_processing.py
+class MultiScaleMelSpectrogramLoss(nn.Module):
+    def __init__(self, sample_rate, n_mels=[5, 10, 20, 40, 80, 160, 320], ...):
+        # Computes mel loss at 7 different resolutions
+```
+
+**Benefits:**
+- Better high-frequency reconstruction
+- Captures both fine and coarse spectral structure
+- Reduces metallic artifacts
+
+**Cost:**
+- ~15% slower training
+- Higher VRAM usage
+
+### Multi-resolution STFT loss (experimental)
+
+Loss computed in STFT domain at multiple window sizes.
+
+```python
+# From auraloss integration
+mrstft_loss = auraloss.freq.MultiResolutionSTFTLoss(
+    fft_sizes=[1024, 2048, 512],
+    hop_sizes=[120, 240, 50],
+    win_lengths=[600, 1200, 240],
+    device=device
+)
+```
+
+**Use when:**
+- Training RingFormer or PCPH-GAN (STFT-based vocoders)
+- You need precise phase reconstruction
+- Dataset has complex harmonic structure
+
+**Risks:**
+- Computationally expensive (~25% slower)
+- May overfit to training data phase
+- Experimental integration
+
+### Classic L1 mel (stable)
+
+Standard mel spectrogram L1 loss - the RVC default.
+
+```python
+# From rvc/train/train.py
+loss_mel = F.l1_loss(y_mel, y_hat_mel) * config.train.c_mel
+```
+
+Recommended for production use.
+
+## VITS2 enhancements
+
+VITS2 architecture improvements can be enabled during training.
+
+<Warning>
+VITS2 mode requires pretrains that were trained with VITS2 enabled. You cannot mix VITS1 and VITS2 pretrains.
+</Warning>
+
+### Transformer-enhanced normalizing flow
+
+Replaces residual coupling blocks with transformer blocks in the flow.
+
+```python
+# From rvc/lib/algorithm/normalizing_flows.py when vits2_mode=True
+class TransformerCouplingBlock(nn.Module):
+    # Multi-head self-attention in flow
+```
+
+**Benefits:**
+- Better long-range dependency modeling
+- Improved prosody transfer
+- Smoother mel spectrograms
+
+**Cost:**
+- 2x slower training
+- 1.5x more VRAM
+- No compatible pretrains available yet
+
+### Speaker-conditioned text encoder
+
+Text encoder receives speaker embedding as conditioning.
+
+```python
+# From rvc/lib/algorithm/encoders_vits2.py
+class TextEncoder256_VITS2(nn.Module):
+    # Speaker conditioning in every layer
+```
+
+**Benefits:**
+- Better multi-speaker separation
+- Improved speaker consistency
+- Enables speaker interpolation
+
+**Requirements:**
+- Multi-speaker dataset (2+ speakers)
+- VITS2 pretrains
+
+## Test-time pitch augmentation (experimental)
+
+F0 augmentation during inference for improved pitch stability.
+
+### FCPE test-time augmentation
+
+FCPE (Fast Crepe) supports test-time augmentation:
+
+```python
+# From rvc/infer/pipeline.py
+if f0_method == "fcpe":
+    # Test-time augmentation enabled
+    f0 = self.get_f0_fcpe(x, p_len, int(hop_length), threshold=0.03)
+```
+
+**Use when:**
+- Pitch detection is unstable
+- Audio has background noise
+- You need more robust F0 extraction
+
+**Cost:**
+- 3-5x slower inference
+- No training cost
+
+## Weight trajectory visualization (experimental)
+
+Visualizes generator and discriminator weight changes during training.
+
+```python
+# From rvc/train/utils.py
+class WeightTrajectoryVisualizer:
+    def log_weight_trajectory(self, net_g, net_d, global_step, writer):
+        # Tracks weight norms and gradient statistics
+```
+
+**Use when:**
+- Debugging training instability
+- Researching optimizer behavior
+- Comparing training dynamics
+
+**Risks:**
+- Adds overhead to training (~5%)
+- Generates large TensorBoard logs
+- May impact multi-GPU training
+
+## KL annealing (experimental)
+
+Gradually increases KL divergence weight during training.
+
+```python
+# From rvc/train/train.py when use_kl_annealing=True
+if use_kl_annealing:
+    cycle = epoch % kl_annealing_cycle_duration
+    kl_weight = min(1.0, cycle / (kl_annealing_cycle_duration * 0.5))
+    loss_kl = loss_kl * kl_weight
+```
+
+**Benefits:**
+- Smoother early training
+- Reduces posterior collapse risk
+- Better exploration of latent space
+
+**Settings:**
+- Cycle duration: 10-50 epochs
+- Annealing schedule: linear warm-up to 1.0
+
+## Gradient checkpointing
+
+Trades computation for memory by recomputing activations during backward pass.
+
+```python
+# From command-line args
+use_checkpointing = strtobool(sys.argv[18])
+```
+
+**Use when:**
+- Training large models (RingFormer, PCPH-GAN)
+- Limited VRAM (< 12GB)
+- Using large batch sizes
+
+**Cost:**
+- ~20% slower training
+- Enables 1.5-2x larger batch sizes
+
+## Experimental optimizer: Prodigy
+
+Auto-tuning optimizer that adapts learning rate per parameter.
+
+```python
+# From rvc/train/custom_optimizers/
+from prodigyopt import Prodigy
+
+optimizer_g = Prodigy(
+    net_g.parameters(),
+    lr=1.0,  # Prodigy auto-tunes from this starting point
+    betas=(0.9, 0.999),
+    weight_decay=0.01
+)
+```
+
+**Benefits:**
+- No learning rate tuning needed
+- Adapts to model architecture
+- Robust to hyperparameter choices
+
+**Risks:**
+- Very experimental
+- May not converge on all datasets
+- Limited RVC testing
+
+<Warning>
+Prodigy is highly experimental. Only use if you have extensive training monitoring infrastructure.
+</Warning>
+
+## Stability recommendations
+
+<Tip>
+**For stable training:**
+
+1. Start with default settings (LSGAN, L1 mel, no VITS2)
+2. Add one experimental feature at a time
+3. Monitor validation metrics closely
+4. Keep backups of stable checkpoints
+5. Document which features you enabled
+</Tip>
+
+### Warning signs
+
+- **Loss becomes NaN**: Learning rate too high or unstable loss function
+- **Discriminator collapses**: Try lower learning rate or switch to LSGAN
+- **Generator mode collapse**: Reduce generator learning rate by 2-5x
+- **Validation metrics diverge**: Feature combination is unstable
+
+## Feature combinations to avoid
+
+<Warning>
+**Unstable combinations:**
+
+- Hinge loss + Prodigy optimizer
+- TPRLS + KL annealing
+- Multi-resolution STFT + VITS2 + gradient checkpointing
+- All experimental features enabled simultaneously
+</Warning>
+
+## Reporting issues
+
+If you encounter issues with experimental features:
+
+1. Join [Codename's Sanctuary Discord](https://discord.gg/nQFpNBvvd3)
+2. Provide full training configuration
+3. Include loss curves and validation metrics
+4. Share checkpoint if possible
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Training Configuration" icon="sliders" href="/training/configuration">
+    Configure experimental features in training
+  </Card>
+  <Card title="Loss Functions" icon="chart-line" href="/api/training/losses">
+    Deep dive into loss function implementations
+  </Card>
+</CardGroup>

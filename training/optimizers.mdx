@@ -1,0 +1,344 @@
+---
+title: Optimizers
+description: Available optimizers and when to use them
+---
+
+## Overview
+
+Codename RVC Fork provides multiple optimizer choices for training. Each optimizer has different characteristics and is suited for different scenarios.
+
+## Available Optimizers
+
+### AdamW BF16
+
+<ParamField path="AdamW BF16" type="optimizer">
+  **Status:** Recommended default (Ampere+ GPUs)
+  
+  A BF16-optimized variant of AdamW from the `optimi` library.
+  
+  **Configuration:**
+  ```python
+  from optimi import AdamW as AdamW_BF16
+  optim_g = AdamW_BF16(
+      net_g.parameters(),
+      lr=learning_rate,
+      betas=(0.8, 0.99),
+      eps=1e-9,
+      kahan_sum=True,
+      foreach=True
+  )
+  ```
+  
+  **Pros:**
+  - Excellent stability and convergence
+  - Optimized for BF16 training
+  - Reduced memory footprint with Kahan summation
+  
+  **Cons:**
+  - Requires Ampere microarchitecture or newer (RTX 30xx+)
+  - Not available for older GPUs
+  
+  **Use when:**
+  - You have an RTX 30xx, 40xx, or newer GPU
+  - Training with BF16 mixed precision
+  - You want reliable, stable training
+</ParamField>
+
+### AdamW
+
+<ParamField path="AdamW" type="optimizer">
+  **Status:** Standard default
+  
+  PyTorch's built-in AdamW optimizer with decoupled weight decay.
+  
+  **Configuration:**
+  ```python
+  optim_g = torch.optim.AdamW(
+      filter(lambda p: p.requires_grad, net_g.parameters()),
+      lr=learning_rate,
+      betas=(0.8, 0.99),
+      eps=1e-9,
+      fused=True  # Faster on CUDA
+  )
+  ```
+  
+  **Pros:**
+  - Widely tested and proven
+  - Works on all GPU architectures
+  - Good default for most scenarios
+  - Fused kernel implementation for speed
+  
+  **Cons:**
+  - Standard FP32 optimizer (higher memory)
+  
+  **Use when:**
+  - Training in FP32 or FP16 (not BF16)
+  - You have pre-Ampere GPUs
+  - You want a safe, proven optimizer
+</ParamField>
+
+### RAdam
+
+<ParamField path="RAdam" type="optimizer">
+  **Status:** Alternative for unstable training
+  
+  Rectified Adam addresses the bad convergence problem of Adam during early training.
+  
+  **Configuration:**
+  ```python
+  optim_g = torch.optim.RAdam(
+      filter(lambda p: p.requires_grad, net_g.parameters()),
+      lr=learning_rate,
+      betas=(0.8, 0.99),
+      eps=1e-9,
+      weight_decay=0.01,
+      decoupled_weight_decay=True,
+      foreach=True
+  )
+  ```
+  
+  **Pros:**
+  - Better stability in early training phases
+  - Rectifies variance in adaptive learning rate
+  - Can help with difficult datasets
+  
+  **Cons:**
+  - Potentially slower convergence
+  - May not always outperform AdamW
+  
+  **Use when:**
+  - Experiencing early training instability
+  - Training from scratch (not fine-tuning)
+  - Dataset is particularly challenging
+</ParamField>
+
+### AdamSPD
+
+<ParamField path="AdamSPD" type="optimizer">
+  **Status:** Specialized for fine-tuning
+  
+  Adam with Subspace Projection Descent - keeps weights close to pretrained anchors.
+  
+  **Configuration:**
+  ```python
+  from rvc.train.custom_optimizers.adamspd import AdamSPD
+  import copy
+  
+  params_to_opt_g = [p for p in net_g.parameters() if p.requires_grad]
+  params_anchor_g = copy.deepcopy(params_to_opt_g)
+  param_group_g = [{'params': params_to_opt_g, 'pre': params_anchor_g}]
+  
+  optim_g = AdamSPD(
+      param_group_g,
+      lr=learning_rate,
+      betas=(0.8, 0.99),
+      eps=1e-9,
+      weight_decay=0.5  # Projection strength multiplier
+  )
+  ```
+  
+  **Pros:**
+  - Tailored specifically for fine-tuning scenarios
+  - Prevents catastrophic forgetting
+  - Maintains pretrained model structure
+  
+  **Cons:**
+  - Higher memory usage (stores weight anchors)
+  - Only beneficial for fine-tuning, not from-scratch
+  
+  **Use when:**
+  - Fine-tuning from pretrained models
+  - Want to preserve pretrained characteristics
+  - Have sufficient VRAM for anchor storage
+  
+  **Implementation note:** The `weight_decay` parameter acts as the projection strength multiplier (typically 0.5).
+</ParamField>
+
+### Ranger21
+
+<ParamField path="Ranger21" type="optimizer">
+  **Status:** Experimental (likely unstable)
+  
+  AdamW enhanced with LookAhead, gradient centralization, and adaptive gradient clipping.
+  
+  **Configuration:**
+  ```python
+  from rvc.train.custom_optimizers.ranger21 import Ranger21
+  
+  optim_g = Ranger21(
+      filter(lambda p: p.requires_grad, net_g.parameters()),
+      lr=learning_rate,
+      betas=(0.8, 0.99),
+      eps=1e-9,
+      num_epochs=total_epoch_count,
+      num_batches_per_epoch=len(train_loader),
+      use_madgrad=False,
+      use_warmup=False,
+      warmdown_active=False,
+      use_cheb=False,
+      lookahead_active=True,
+      normloss_active=False,
+      normloss_factor=1e-4,
+      softplus=False,
+      use_adaptive_gradient_clipping=True,
+      agc_clipping_value=0.01,
+      agc_eps=1e-3,
+      using_gc=True,
+      gc_conv_only=True,
+      using_normgc=False
+  )
+  ```
+  
+  **Pros:**
+  - Many advanced features
+  - Adaptive gradient clipping
+  - LookAhead mechanism
+  
+  **Cons:**
+  - Most likely unstable
+  - Complex hyperparameter tuning
+  - Higher computational overhead
+  
+  **Use when:**
+  - Experimenting with advanced techniques
+  - You have experience tuning complex optimizers
+  - Standard optimizers have failed
+  
+  <Warning>
+    Not recommended for production use. Highly experimental.
+  </Warning>
+</ParamField>
+
+### DiffGrad
+
+<ParamField path="DiffGrad" type="optimizer">
+  **Status:** Alternative for fine-tuning
+  
+  Adjusts step size based on gradient changes, originally designed for CNNs.
+  
+  **Configuration:**
+  ```python
+  from rvc.train.custom_optimizers.diffgrad import diffgrad
+  
+  optim_g = diffgrad(
+      filter(lambda p: p.requires_grad, net_g.parameters()),
+      lr=learning_rate,
+      betas=(0.8, 0.99),
+      eps=1e-9
+  )
+  ```
+  
+  **Pros:**
+  - Good AdamW alternative
+  - Potentially faster convergence
+  - Works well for fine-tuning
+  
+  **Cons:**
+  - Less tested than AdamW
+  - May require learning rate adjustment
+  
+  **Use when:**
+  - AdamW convergence is too slow
+  - Fine-tuning pretrained models
+  - Want to try a gradient-difference-based approach
+</ParamField>
+
+### Prodigy
+
+<ParamField path="Prodigy" type="optimizer">
+  **Status:** Experimental (auto-tuning)
+  
+  A self-tuning optimizer that adapts learning rate automatically.
+  
+  **Configuration:**
+  ```python
+  from rvc.train.custom_optimizers.prodigy import Prodigy
+  
+  optim_g = Prodigy(
+      filter(lambda p: p.requires_grad, net_g.parameters()),
+      lr=1.0,  # Initial LR (will be adapted automatically)
+      betas=(0.8, 0.99),
+      eps=1e-9
+  )
+  ```
+  
+  **Pros:**
+  - Automatically adapts learning rate
+  - Reduces need for LR tuning
+  - Can handle varying gradient scales
+  
+  **Cons:**
+  - Experimental and less tested
+  - May not always converge optimally
+  
+  **Use when:**
+  - You don't want to tune learning rate manually
+  - Experimenting with adaptive optimizers
+  - Dataset has varying gradient scales
+  
+  <Warning>
+    **Do not manually adjust the learning rate** when using Prodigy. Let it adapt automatically.
+  </Warning>
+</ParamField>
+
+## Choosing an Optimizer
+
+<Steps>
+  <Step title="Start with AdamW (or AdamW BF16)">
+    Use **AdamW BF16** if you have an Ampere+ GPU, otherwise standard **AdamW**.
+    
+    This is the safe, proven default.
+  </Step>
+  
+  <Step title="Try RAdam if training is unstable">
+    If you experience instability or divergence early in training, switch to **RAdam**.
+  </Step>
+  
+  <Step title="Use AdamSPD for specialized fine-tuning">
+    If fine-tuning and want to stay close to pretrained weights, try **AdamSPD**.
+  </Step>
+  
+  <Step title="Experiment with DiffGrad">
+    If AdamW convergence is too slow, **DiffGrad** may provide better results.
+  </Step>
+</Steps>
+
+## Optimizer Comparison Table
+
+| Optimizer | Speed | Stability | Fine-Tuning | From-Scratch | VRAM Usage |
+|-----------|-------|-----------|-------------|--------------|------------|
+| AdamW BF16 | ⚡⚡⚡ | ⭐⭐⭐ | ⭐⭐⭐ | ⭐⭐⭐ | 🟢 Low |
+| AdamW | ⚡⚡⚡ | ⭐⭐⭐ | ⭐⭐⭐ | ⭐⭐⭐ | 🟡 Medium |
+| RAdam | ⚡⚡ | ⭐⭐⭐ | ⭐⭐ | ⭐⭐⭐ | 🟡 Medium |
+| AdamSPD | ⚡⚡ | ⭐⭐ | ⭐⭐⭐ | ⭐ | 🔴 High |
+| Ranger21 | ⚡ | ⭐ | ⭐ | ⭐ | 🔴 High |
+| DiffGrad | ⚡⚡⚡ | ⭐⭐ | ⭐⭐⭐ | ⭐⭐ | 🟡 Medium |
+| Prodigy | ⚡⚡ | ⭐⭐ | ⭐⭐ | ⭐⭐ | 🟡 Medium |
+
+## Tips
+
+<Note>
+  **Optimizer and Batch Size Relationship:**
+  
+  - Larger batch sizes favor slower learning rates
+  - Smaller batch sizes favor faster learning rates
+  
+  Adjust your optimizer's LR accordingly when changing batch size.
+</Note>
+
+<Note>
+  **Optimizer and Learning Rate Scheduler:**
+  
+  Most optimizers work well with exponential decay schedulers. If using Prodigy, disable or use minimal LR scheduling.
+</Note>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Configuration" icon="sliders" href="/training/configuration">
+    View all training configuration options
+  </Card>
+  <Card title="Validation" icon="check-circle" href="/training/validation">
+    Learn about validation metrics
+  </Card>
+</CardGroup>

@@ -1,0 +1,350 @@
+---
+title: F0 Extraction
+description: Extract fundamental frequency (pitch) curves from audio using multiple pitch detection algorithms
+icon: music
+---
+
+The F0 Extractor utility extracts fundamental frequency (pitch) contours from audio files using various pitch detection algorithms. This is essential for understanding and manipulating pitch in voice conversion.
+
+## Overview
+
+F0 (fundamental frequency) extraction is a core component of the RVC pipeline. The extractor provides a standalone tool to visualize and export pitch curves, which can be used for analysis or as input to the voice conversion process.
+
+## Supported F0 Methods
+
+RVC Fork supports multiple pitch extraction algorithms, each with different trade-offs:
+
+<CardGroup cols={2}>
+  <Card title="RMVPE" icon="star">
+    **Recommended default method**
+    
+    - Robust to noise and articulation
+    - Fast inference speed
+    - Good balance of accuracy and performance
+    - Uses `rmvpe.pt` model from `rvc/models/predictors/`
+  </Card>
+  
+  <Card title="CREPE" icon="brain">
+    **Highest accuracy**
+    
+    - Deep learning-based pitch estimator
+    - Most accurate for clean audio
+    - Slower inference time
+    - Available in 'tiny' and 'full' model sizes
+    - Uses torchcrepe library
+  </Card>
+  
+  <Card title="FCPE" icon="waveform">
+    **Fast and accurate**
+    
+    - Fast Conformer Pitch Estimator
+    - Good accuracy with fast speed
+    - Supports test-time augmentation
+    - Uses `fcpe_ddsp.pt` model
+  </Card>
+  
+  <Card title="Harvest" icon="seedling">
+    **Legacy method**
+    
+    - Traditional signal processing approach
+    - No neural network required
+    - Lower accuracy than modern methods
+    - Rarely used in current implementations
+  </Card>
+</CardGroup>
+
+## Using the F0 Extractor
+
+<Steps>
+  <Step title="Upload Audio File">
+    Navigate to Utilities > F0 Extractor and upload your audio file. The extractor supports standard audio formats.
+  </Step>
+  
+  <Step title="Select Extraction Method">
+    Choose one of the pitch extraction algorithms:
+    - **crepe**: For maximum accuracy (slower)
+    - **rmvpe**: For balanced performance (recommended)
+    - **fcpe**: For fast inference with good quality
+    
+    From `tabs/utilities/f0_extractor/f0_extractor.py:40`:
+    ```python
+    f0_method = gr.Radio(
+        label="Pitch extraction algorithm",
+        choices=["crepe", "rmvpe", "fcpe"],
+        value="rmvpe",
+    )
+    ```
+  </Step>
+  
+  <Step title="Extract F0 Curve">
+    Click "Extract F0 Curve" to process the audio. The extractor will:
+    - Load the audio file using librosa
+    - Initialize the selected F0 predictor
+    - Extract pitch values for each frame
+    - Generate a plot and text file
+  </Step>
+  
+  <Step title="Review Output">
+    The extractor provides two outputs:
+    - **Visual plot**: `logs/f0_plot.png` showing pitch over time
+    - **Text file**: `logs/f0_curve.txt` with frame-by-frame pitch values
+  </Step>
+</Steps>
+
+## F0 Extraction Methods
+
+### RMVPE (Recommended)
+
+Robust Melody and Voicing Predictor with Enhanced performance.
+
+```python
+from rvc.lib.predictors.f0 import RMVPE
+
+model = RMVPE(
+    device="cuda",
+    sample_rate=16000,
+    hop_size=160
+)
+f0 = model.get_f0(audio, filter_radius=0.03)
+```
+
+**Parameters**:
+- `device`: Computation device ("cuda", "cpu", "mps")
+- `sample_rate`: Audio sample rate (default: 16000)
+- `hop_size`: Hop length for frame analysis (default: 160)
+- `filter_radius`: Threshold for filtering (default: 0.03)
+
+### CREPE
+
+Convolutional Representation for Pitch Estimation.
+
+```python
+from rvc.lib.predictors.f0 import CREPE
+
+model = CREPE(
+    device="cuda",
+    sample_rate=16000,
+    hop_size=160
+)
+f0 = model.get_f0(
+    audio,
+    f0_min=50,
+    f0_max=1100,
+    p_len=None,
+    model="full"  # or "tiny"
+)
+```
+
+**Model Sizes**:
+- `full`: Highest accuracy, slower (default)
+- `tiny`: Faster inference, slightly lower accuracy
+
+**Parameters**:
+- `f0_min`: Minimum frequency in Hz (default: 50)
+- `f0_max`: Maximum frequency in Hz (default: 1100)
+- `batch_size`: Processing batch size (default: 512)
+
+<Note>
+CREPE applies median filtering (3-frame window) and mean filtering to reduce noise and includes periodicity detection to filter out unvoiced regions.
+</Note>
+
+### FCPE
+
+Fast Conformer Pitch Estimator with DDSP.
+
+```python
+from rvc.lib.predictors.f0 import FCPE
+
+model = FCPE(
+    device="cuda",
+    sample_rate=16000,
+    hop_size=160,
+    model_name="fcpe_ddsp.pt"
+)
+f0 = model.get_f0(
+    audio,
+    p_len=None,
+    filter_radius=0.006,
+    test_time_augmentation=True
+)
+```
+
+**Parameters**:
+- `filter_radius`: Threshold for pitch detection (default: 0.006)
+- `test_time_augmentation`: Enable TTA for improved accuracy (default: False)
+- `decoder_mode`: Decoding strategy (default: "local_argmax")
+
+## Pipeline Integration
+
+F0 extraction is integrated into the main voice conversion pipeline at `rvc/infer/pipeline.py:201`:
+
+<CodeGroup>
+```python get_f0 Method
+def get_f0(
+    self,
+    x,
+    p_len,
+    f0_method: str = "rmvpe",
+    pitch: int = 0,
+    filter_radius: float = 3.0,
+    f0_autotune: bool = False,
+    f0_autotune_strength: float = 1.0,
+    inp_f0=None,
+):
+    """Extract F0 with selected method"""
+    
+    # Initialize method-specific model
+    if f0_method == "crepe":
+        model = CREPE(device=self.device, sample_rate=self.sample_rate, hop_size=self.window)
+        f0 = model.get_f0(x, self.f0_min, self.f0_max, p_len, "full")
+    elif f0_method == "rmvpe":
+        model = RMVPE(device=self.device, sample_rate=self.sample_rate, hop_size=self.window)
+        f0 = model.get_f0(x, filter_radius=0.03)
+    elif f0_method == "fcpe":
+        model = FCPE(device=self.device, sample_rate=self.sample_rate, hop_size=self.window)
+        f0 = model.get_f0(x, p_len, filter_radius=0.006, test_time_augmentation=True)
+    
+    # Apply pitch shift or autotune
+    if f0_autotune:
+        f0 = self.autotune.autotune_f0(f0, f0_autotune_strength)
+    else:
+        f0 *= pow(2, pitch / 12)  # Semitone shift
+    
+    return f0_coarse, f0bak
+```
+
+```python F0 Quantization
+# Convert F0 to mel scale and quantize to 255 buckets
+f0_mel = 1127 * np.log(1 + f0 / 700)
+f0_mel[f0_mel > 0] = (f0_mel[f0_mel > 0] - f0_mel_min) * 254 / (
+    f0_mel_max - f0_mel_min
+) + 1
+f0_mel[f0_mel <= 1] = 1
+f0_mel[f0_mel > 255] = 255
+f0_coarse = np.rint(f0_mel).astype(int)
+```
+</CodeGroup>
+
+## Output Format
+
+### Visual Plot
+
+The F0 plot (`logs/f0_plot.png`) shows:
+- X-axis: Time in frames
+- Y-axis: Frequency in Hz
+- Title: Selected method name
+
+```python
+plt.figure(figsize=(10, 4))
+plt.plot(f0)
+plt.title(method)
+plt.xlabel("Time (frames)")
+plt.ylabel("Frequency (Hz)")
+plt.savefig("logs/f0_plot.png")
+```
+
+### Text File Format
+
+The F0 curve text file (`logs/f0_curve.txt`) contains comma-separated values:
+
+```
+0.0,142.35
+9.1875,145.62
+18.375,143.89
+27.5625,0.0
+...
+```
+
+Format: `time_in_hz,f0_value_in_hz`
+
+Where:
+- Time = `frame_index * sample_rate / hop_length`
+- F0 value = 0.0 for unvoiced frames
+
+<Note>
+The text file can be used as input for manual F0 editing and re-imported during inference by specifying the f0_file parameter.
+</Note>
+
+## Advanced: Autotune
+
+The pipeline includes an optional autotune feature that snaps F0 values to the nearest musical note.
+
+```python
+class Autotune:
+    def autotune_f0(self, f0, f0_autotune_strength):
+        """Snap frequencies to nearest note"""
+        autotuned_f0 = np.zeros_like(f0)
+        for i, freq in enumerate(f0):
+            closest_note = min(self.note_dict, key=lambda x: abs(x - freq))
+            autotuned_f0[i] = freq + (closest_note - freq) * f0_autotune_strength
+        return autotuned_f0
+```
+
+**Parameters**:
+- `f0_autotune_strength`: Blend factor (0.0 to 1.0)
+  - 0.0: No autotune (original pitch)
+  - 1.0: Full autotune (snapped to notes)
+  - 0.5: 50% blend between original and autotuned
+
+The autotune uses a note dictionary from G1 (49 Hz) to C6 (1046.5 Hz) covering 4+ octaves.
+
+## Performance Considerations
+
+| Method | Speed | Accuracy | GPU Required | Memory Usage |
+|--------|-------|----------|--------------|-------------|
+| RMVPE  | Fast  | High     | Optional     | Low         |
+| CREPE (tiny) | Medium | High | Recommended | Medium |
+| CREPE (full) | Slow | Highest | Recommended | High |
+| FCPE   | Fast  | High     | Recommended  | Medium      |
+
+<Warning>
+CREPE full model requires significant GPU memory. For long audio files (>5 minutes), consider using RMVPE or FCPE to avoid out-of-memory errors.
+</Warning>
+
+## Common Issues
+
+<AccordionGroup>
+  <Accordion title="F0 values are all zero">
+    This indicates the audio is unvoiced (no pitch detected). Possible causes:
+    - Audio is instrumental without clear pitch
+    - Filter radius threshold is too high
+    - Audio quality is too low
+    
+    Try lowering the filter radius or using a more robust method like RMVPE.
+  </Accordion>
+  
+  <Accordion title="Pitch jumps and instability">
+    Noisy F0 curves can occur with:
+    - Background noise in the audio
+    - Breathing sounds and consonants
+    - Low-quality recordings
+    
+    Solutions:
+    - Increase filter_radius for more smoothing
+    - Use CREPE with periodicity filtering
+    - Pre-process audio to remove noise
+  </Accordion>
+  
+  <Accordion title="Wrong octave detection">
+    The detector may lock onto harmonics instead of the fundamental:
+    - Adjust f0_min and f0_max range
+    - Try a different extraction method
+    - Manually edit the F0 file and re-import
+  </Accordion>
+</AccordionGroup>
+
+## API Usage
+
+Extract F0 programmatically:
+
+```python
+from tabs.utilities.f0_extractor.f0_extractor import extract_f0_curve
+
+image_path, txt_path = extract_f0_curve(
+    audio_path="path/to/audio.wav",
+    method="rmvpe"  # or "crepe", "fcpe"
+)
+
+print(f"Plot saved to: {image_path}")
+print(f"F0 data saved to: {txt_path}")
+```

@@ -1,0 +1,636 @@
+---
+title: 'Loss Functions'
+description: 'Loss functions used in RVC training for adversarial and reconstruction objectives'
+---
+
+## Overview
+
+RVC training uses a combination of adversarial losses, reconstruction losses, and regularization losses to train the generator and discriminator networks.
+
+## Discriminator Losses
+
+### discriminator_loss
+
+Least Squares GAN (LSGAN) loss for discriminator training.
+
+```python
+def discriminator_loss(
+    disc_real_outputs: List[torch.Tensor],
+    disc_generated_outputs: List[torch.Tensor]
+) -> torch.Tensor
+```
+
+**Parameters:**
+
+<ParamField path="disc_real_outputs" type="List[Tensor]">
+  List of discriminator outputs for real samples from multiple discriminator scales.
+</ParamField>
+
+<ParamField path="disc_generated_outputs" type="List[Tensor]">
+  List of discriminator outputs for generated samples from multiple discriminator scales.
+</ParamField>
+
+**Returns:**
+
+<ResponseField name="loss" type="Tensor">
+  Total discriminator loss summed across all scales.
+</ResponseField>
+
+**Mathematical Formulation:**
+
+$$
+\mathcal{L}_{D} = \sum_{k} \left[ \mathbb{E}_{x \sim p_{data}} [(1 - D_k(x))^2] + \mathbb{E}_{z \sim p_z} [D_k(G(z))^2] \right]
+$$
+
+Where:
+- $D_k$ is the $k$-th discriminator scale
+- $x$ is real audio
+- $G(z)$ is generated audio
+- First term: penalizes real samples not scoring 1
+- Second term: penalizes fake samples not scoring 0
+
+**Implementation:**
+
+```python
+loss = 0
+for dr, dg in zip(disc_real_outputs, disc_generated_outputs):
+    r_loss = torch.mean((1 - dr.float()) ** 2)  # Real samples should be 1
+    g_loss = torch.mean(dg.float() ** 2)         # Fake samples should be 0
+    loss += r_loss + g_loss
+
+return loss
+```
+
+### discriminator_loss_v2
+
+LSGAN + TPRLS (Two-Path Relativistic Least Squares) hybrid loss.
+
+```python
+def discriminator_loss_v2(
+    disc_real_outputs: List[torch.Tensor],
+    disc_generated_outputs: List[torch.Tensor]
+) -> torch.Tensor
+```
+
+**Mathematical Formulation:**
+
+$$
+\mathcal{L}_{D\_v2} = \mathcal{L}_{LSGAN} + \mathcal{L}_{TPRLS}
+$$
+
+TPRLS component:
+
+$$
+\mathcal{L}_{TPRLS} = \tau - \text{ReLU}(\tau - \mathbb{E}_{\text{hard}} [(D(x) - D(G(z)) - m_{DG})^2])
+$$
+
+Where:
+- $\tau = 0.04$ is the truncation threshold
+- $m_{DG} = \text{median}(D(x) - D(G(z)))$ is median centering
+- "hard" examples are selected where $D(x) < D(G(z)) + m_{DG}$
+
+**Implementation:**
+
+```python
+def discriminator_TPRLS_loss(disc_real_outputs, disc_generated_outputs):
+    loss = 0
+    tau = 0.04
+    
+    for dr, dg in zip(disc_real_outputs, disc_generated_outputs):
+        # Median centering
+        m_DG = torch.median(dr - dg)
+        
+        # Relative difference
+        diff = (dr - dg) - m_DG
+        mask = dr < (dg + m_DG)  # Hard examples
+        
+        # Squared error on hard examples
+        masked_diff = diff[mask]
+        if masked_diff.numel() > 0:
+            L_rel = torch.mean(masked_diff ** 2)
+        else:
+            L_rel = torch.tensor(0.0)
+        
+        # Truncated loss
+        loss += tau - F.relu(tau - L_rel)
+    
+    return loss
+
+loss = discriminator_loss(disc_real_outputs, disc_generated_outputs)
+loss_rel = discriminator_TPRLS_loss(disc_real_outputs, disc_generated_outputs)
+return loss + loss_rel
+```
+
+### HingeAdversarialLoss
+
+Hinge loss for both generator and discriminator.
+
+```python
+class HingeAdversarialLoss(nn.Module):
+    def forward(
+        self,
+        p_fakes: List[Tensor],
+        p_reals: Optional[List[Tensor]] = None
+    ) -> Union[Tensor, Tuple[Tensor, Tensor]]
+```
+
+**Parameters:**
+
+<ParamField path="p_fakes" type="List[Tensor]" required>
+  Discriminator outputs on generated samples.
+</ParamField>
+
+<ParamField path="p_reals" type="List[Tensor]" default={null}>
+  Discriminator outputs on real samples. If None, returns generator loss only.
+</ParamField>
+
+**Returns:**
+
+<ResponseField name="adv_loss" type="Tensor">
+  Generator adversarial loss (if `p_reals` is None).
+</ResponseField>
+
+<ResponseField name="fake_loss, real_loss" type="Tuple[Tensor, Tensor]">
+  Discriminator losses for fake and real samples (if `p_reals` provided).
+</ResponseField>
+
+**Mathematical Formulation:**
+
+**Discriminator:**
+
+$$
+\begin{align*}
+\mathcal{L}_{D\_real} &= \mathbb{E}_{x \sim p_{data}} [-\min(D(x) - 1, 0)] \\
+\mathcal{L}_{D\_fake} &= \mathbb{E}_{z \sim p_z} [-\min(-D(G(z)) - 1, 0)] \\
+\mathcal{L}_{D\_hinge} &= \mathcal{L}_{D\_real} + \mathcal{L}_{D\_fake}
+\end{align*}
+$$
+
+**Generator:**
+
+$$
+\mathcal{L}_{G\_hinge} = \mathbb{E}_{z \sim p_z} [-D(G(z))]
+$$
+
+**Implementation:**
+
+```python
+def _hinge_real_loss(self, x: Tensor) -> Tensor:
+    return -torch.mean(torch.min(x - 1, x.new_zeros(x.size())))
+
+def _hinge_fake_loss(self, x: Tensor) -> Tensor:
+    return -torch.mean(torch.min(-x - 1, x.new_zeros(x.size())))
+
+def _hinge_adv_loss(self, x: Tensor) -> Tensor:
+    return -x.mean()
+```
+
+## Generator Losses
+
+### generator_loss
+
+LSGAN loss for generator training.
+
+```python
+def generator_loss(
+    disc_outputs: List[torch.Tensor]
+) -> torch.Tensor
+```
+
+**Parameters:**
+
+<ParamField path="disc_outputs" type="List[Tensor]">
+  List of discriminator outputs on generated samples.
+</ParamField>
+
+**Returns:**
+
+<ResponseField name="loss" type="Tensor">
+  Total generator adversarial loss.
+</ResponseField>
+
+**Mathematical Formulation:**
+
+$$
+\mathcal{L}_{G} = \sum_{k} \mathbb{E}_{z \sim p_z} [(1 - D_k(G(z)))^2]
+$$
+
+The generator tries to make discriminator output 1 for fake samples.
+
+**Implementation:**
+
+```python
+loss = 0
+for dg in disc_outputs:
+    l = torch.mean((1 - dg.float()) ** 2)
+    loss += l
+return loss
+```
+
+### generator_loss_v2
+
+LSGAN + TPRLS hybrid loss for generator.
+
+```python
+def generator_loss_v2(
+    disc_outputs: List[torch.Tensor],
+    disc_real_outputs: List[torch.Tensor]
+) -> torch.Tensor
+```
+
+**Parameters:**
+
+<ParamField path="disc_outputs" type="List[Tensor]">
+  Discriminator outputs on generated samples.
+</ParamField>
+
+<ParamField path="disc_real_outputs" type="List[Tensor]">
+  Discriminator outputs on real samples (detached).
+</ParamField>
+
+**Mathematical Formulation:**
+
+$$
+\mathcal{L}_{G\_v2} = \mathcal{L}_{LSGAN} + \mathcal{L}_{TPRLS\_G}
+$$
+
+TPRLS generator component:
+
+$$
+\mathcal{L}_{TPRLS\_G} = \tau - \text{ReLU}(\tau - \mathbb{E}_{\text{hard}} [(D(G(z)) - D(x) - m_{GD})^2])
+$$
+
+Where hard examples are selected where $D(G(z)) < D(x) + m_{GD}$.
+
+## Reconstruction Losses
+
+### feature_loss
+
+Feature matching loss between discriminator intermediate layers.
+
+```python
+def feature_loss(
+    fmap_r: List[List[torch.Tensor]],
+    fmap_g: List[List[torch.Tensor]]
+) -> torch.Tensor
+```
+
+**Parameters:**
+
+<ParamField path="fmap_r" type="List[List[Tensor]]">
+  Feature maps from discriminator on real samples.
+  
+  Structure: `[scale_0_layers, scale_1_layers, ...]`
+</ParamField>
+
+<ParamField path="fmap_g" type="List[List[Tensor]]">
+  Feature maps from discriminator on generated samples.
+</ParamField>
+
+**Returns:**
+
+<ResponseField name="loss" type="Tensor">
+  Total feature matching loss.
+</ResponseField>
+
+**Mathematical Formulation:**
+
+$$
+\mathcal{L}_{FM} = 2 \sum_{k=1}^{K} \sum_{i=1}^{L_k} \frac{1}{N_{k,i}} \| D_k^{(i)}(x) - D_k^{(i)}(G(z)) \|_1
+$$
+
+Where:
+- $K$ is the number of discriminator scales
+- $L_k$ is the number of layers in discriminator $k$
+- $D_k^{(i)}$ is the $i$-th layer of discriminator $k$
+- $N_{k,i}$ is the number of elements in that layer
+
+**Implementation:**
+
+```python
+return 2 * sum(
+    torch.mean(torch.abs(rl - gl))
+    for dr, dg in zip(fmap_r, fmap_g)
+    for rl, gl in zip(dr, dg)
+)
+```
+
+### Spectral Loss (L1 Mel Loss)
+
+Used in training loop as `loss_mel`:
+
+```python
+y_mel = wave_to_mel(config, y, half=train_dtype)
+y_hat_mel = wave_to_mel(config, y_hat, half=train_dtype)
+loss_mel = fn_spectral_loss(y_mel, y_hat_mel) * config.train.c_mel
+```
+
+**Mathematical Formulation:**
+
+$$
+\mathcal{L}_{mel} = c_{mel} \cdot \| M(y) - M(\hat{y}) \|_1
+$$
+
+Where:
+- $M(\cdot)$ is the mel spectrogram transform
+- $c_{mel}$ is the mel loss weight (typically 45)
+
+## Regularization Losses
+
+### kl_loss
+
+Kullback-Leibler divergence loss for VAE regularization.
+
+```python
+def kl_loss(
+    z_p: torch.Tensor,
+    logs_q: torch.Tensor,
+    m_p: torch.Tensor,
+    logs_p: torch.Tensor,
+    z_mask: torch.Tensor
+) -> torch.Tensor
+```
+
+**Parameters:**
+
+<ParamField path="z_p" type="Tensor">
+  Sampled latent variable from flow: `[B, H, T]`
+</ParamField>
+
+<ParamField path="logs_q" type="Tensor">
+  Log variance of posterior $q(z|x)$: `[B, H, T]`
+</ParamField>
+
+<ParamField path="m_p" type="Tensor">
+  Mean of prior $p(z)$: `[B, H, T]`
+</ParamField>
+
+<ParamField path="logs_p" type="Tensor">
+  Log variance of prior $p(z)$: `[B, H, T]`
+</ParamField>
+
+<ParamField path="z_mask" type="Tensor">
+  Mask for valid frames: `[B, H, T]`
+</ParamField>
+
+**Returns:**
+
+<ResponseField name="loss" type="Tensor">
+  KL divergence loss averaged over valid frames.
+</ResponseField>
+
+**Mathematical Formulation:**
+
+$$
+\mathcal{L}_{KL} = \frac{1}{|M|} \sum_{t \in M} \left[ \log \sigma_p - \log \sigma_q - \frac{1}{2} + \frac{1}{2} \frac{(z_p - \mu_p)^2}{\sigma_p^2} \right]
+$$
+
+Where $M$ is the set of valid (unmasked) frames.
+
+**Implementation:**
+
+```python
+kl = logs_p - logs_q - 0.5 + 0.5 * ((z_p - m_p) ** 2) * torch.exp(-2 * logs_p)
+kl = (kl * z_mask).sum()
+loss = kl / z_mask.sum()
+return loss
+```
+
+### kl_loss_clamped
+
+KL loss with non-negativity constraint.
+
+```python
+def kl_loss_clamped(
+    z_p: torch.Tensor,
+    logs_q: torch.Tensor,
+    m_p: torch.Tensor,
+    logs_p: torch.Tensor,
+    z_mask: torch.Tensor
+) -> torch.Tensor
+```
+
+Same as `kl_loss` but with:
+
+```python
+loss = torch.clamp(loss, min=0.0)
+```
+
+This prevents negative KL values which can destabilize training.
+
+## RingFormer-Specific Losses
+
+### phase_loss
+
+Phase reconstruction loss for RingFormer vocoders.
+
+```python
+def phase_loss(
+    x_fft: torch.Tensor,
+    g_fft: torch.Tensor,
+    reduction: str = 'mean'
+) -> torch.Tensor
+```
+
+**Parameters:**
+
+<ParamField path="x_fft" type="Tensor">
+  STFT of real audio (complex-valued).
+</ParamField>
+
+<ParamField path="g_fft" type="Tensor">
+  STFT of generated audio (complex-valued).
+</ParamField>
+
+<ParamField path="reduction" type="string" default="mean">
+  Reduction method: `"mean"`, `"sum"`, or `"none"`.
+</ParamField>
+
+**Returns:**
+
+<ResponseField name="loss" type="Tensor">
+  Phase similarity loss.
+</ResponseField>
+
+**Mathematical Formulation:**
+
+$$
+\mathcal{L}_{phase} = 1 - \text{Re}\left( \frac{X}{|X| + \epsilon} \cdot \frac{\hat{X}^*}{|\hat{X}| + \epsilon} \right)
+$$
+
+Where:
+- $X$ is the real audio STFT
+- $\hat{X}$ is the generated audio STFT
+- $\text{Re}(\cdot)$ extracts the real part
+- $\epsilon = 10^{-9}$ prevents division by zero
+
+**Implementation:**
+
+```python
+# Normalize to unit vectors
+x_norm = x_fft / (x_fft.abs() + 1e-9)
+g_norm = g_fft / (g_fft.abs() + 1e-9)
+
+# Phase similarity (cosine of phase difference)
+phase_similarity = (x_norm * g_norm.conj()).real
+
+# Convert to loss (1 = perfect match, 0 = opposite phase)
+loss = 1.0 - phase_similarity
+
+if reduction == 'mean':
+    return loss.mean()
+```
+
+### Magnitude Loss (RingFormer)
+
+Used in training loop for RingFormer:
+
+```python
+# Compute STFT
+y_stft = torch.stft(y, n_fft=n_fft, hop_length=hop_size, window=hann_window)
+y_hat_stft = torch.stft(y_hat, n_fft=n_fft, hop_length=hop_size, window=hann_window)
+
+# Magnitude loss
+target_magnitude = torch.abs(y_stft)
+loss_magnitude = F.l1_loss(mag, target_magnitude)
+
+# Phase loss
+loss_phase = phase_loss(y_stft, y_hat_stft)
+
+# Combined spectral/deterministic loss
+loss_sd = (loss_magnitude + loss_phase) * 0.7
+```
+
+## Total Generator Loss
+
+The complete generator loss combines all components:
+
+```python
+# Adversarial loss
+loss_adv = generator_loss(y_d_hat_g)
+
+# Feature matching loss
+loss_fm = feature_loss(fmap_r, fmap_g)
+
+# Spectral loss
+loss_mel = spectral_loss(y_mel, y_hat_mel) * c_mel
+
+# KL loss with annealing
+loss_kl = kl_loss(z_p, logs_q, m_p, logs_p, z_mask) * c_kl * kl_beta
+
+# For RingFormer: add phase/magnitude loss
+if vocoder in ["RingFormer_v1", "RingFormer_v2"]:
+    loss_gen_total = loss_adv + loss_fm + loss_mel + loss_kl + loss_sd
+else:
+    loss_gen_total = loss_adv + loss_fm + loss_mel + loss_kl
+```
+
+**Mathematical Formulation:**
+
+$$
+\mathcal{L}_G = \mathcal{L}_{adv} + \mathcal{L}_{FM} + c_{mel} \mathcal{L}_{mel} + \beta c_{KL} \mathcal{L}_{KL} + [\mathcal{L}_{SD}]
+$$
+
+Where:
+- $c_{mel} = 45$ (mel loss weight)
+- $c_{KL} = 1.5$ (KL loss weight)
+- $\beta$ is KL annealing factor (0 to 1)
+- $\mathcal{L}_{SD}$ is only for RingFormer
+
+## Code Examples
+
+<CodeGroup>
+```python Computing Discriminator Loss
+from losses import discriminator_loss
+
+# Get discriminator outputs
+y_d_hat_r, y_d_hat_g, _, _ = net_d(y_real, y_fake.detach())
+
+# Compute loss
+loss_disc = discriminator_loss(y_d_hat_r, y_d_hat_g)
+
+# Backward
+optim_d.zero_grad()
+loss_disc.backward()
+optim_d.step()
+```
+
+```python Computing Generator Losses
+from losses import generator_loss, feature_loss, kl_loss
+
+# Get discriminator outputs and features
+_, y_d_hat_g, fmap_r, fmap_g = net_d(y_real, y_fake)
+
+# Adversarial loss
+loss_adv = generator_loss(y_d_hat_g)
+
+# Feature matching loss
+loss_fm = feature_loss(fmap_r, fmap_g)
+
+# Mel spectrogram loss
+y_mel = wave_to_mel(config, y_real)
+y_hat_mel = wave_to_mel(config, y_fake)
+loss_mel = F.l1_loss(y_mel, y_hat_mel) * 45.0
+
+# KL divergence loss
+loss_kl = kl_loss(z_p, logs_q, m_p, logs_p, z_mask) * 1.5
+
+# Total loss
+loss_gen = loss_adv + loss_fm + loss_mel + loss_kl
+
+# Backward
+optim_g.zero_grad()
+loss_gen.backward()
+optim_g.step()
+```
+
+```python Using Hinge Loss
+from losses import HingeAdversarialLoss
+
+fn_hinge = HingeAdversarialLoss()
+
+# Discriminator training
+y_d_hat_r, y_d_hat_g, _, _ = net_d(y_real, y_fake.detach())
+loss_fake, loss_real = fn_hinge(y_d_hat_g, y_d_hat_r)
+loss_disc = loss_fake + loss_real
+
+# Generator training
+_, y_d_hat_g, fmap_r, fmap_g = net_d(y_real, y_fake)
+loss_adv = fn_hinge(y_d_hat_g)  # No p_reals = generator mode
+```
+
+```python KL Annealing
+import math
+
+# Cyclical annealing
+annealing_cycle_steps = len(train_loader) * kl_annealing_cycle_duration
+kl_beta = 0.5 * (1 - math.cos(
+    (global_step % annealing_cycle_steps) * (math.pi / annealing_cycle_steps)
+))
+
+# Apply to KL loss
+loss_kl = kl_loss(z_p, logs_q, m_p, logs_p, z_mask) * c_kl * kl_beta
+```
+</CodeGroup>
+
+## Loss Weights
+
+Typical loss weight configurations:
+
+| Loss Component | Weight | Config Key |
+|----------------|--------|------------|
+| Adversarial | 1.0 | (implicit) |
+| Feature Matching | 2.0 | (hardcoded) |
+| Mel/Spectral | 45.0 | `config.train.c_mel` |
+| KL Divergence | 1.5 | `config.train.c_kl` |
+| Phase (RingFormer) | 0.7 | (hardcoded) |
+| Magnitude (RingFormer) | 0.7 | (hardcoded) |
+
+## Notes
+
+- All losses are computed in `float32` even during mixed-precision training
+- Discriminator loss is computed twice per step (once for D, once for G)
+- Feature matching uses L1 distance, not L2
+- KL annealing helps prevent posterior collapse in early training
+- TPRLS loss focuses on "hard" examples where discriminator is uncertain
+- Phase loss is critical for RingFormer to produce coherent waveforms

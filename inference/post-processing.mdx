@@ -1,0 +1,407 @@
+---
+title: Post-Processing Effects
+description: Apply audio effects to enhance your voice conversions
+icon: wand-magic-sparkles
+---
+
+Codename RVC Fork includes built-in post-processing effects using the Pedalboard library. These effects are applied after voice conversion to enhance the output audio.
+
+## Enabling Post-Processing
+
+To enable post-processing effects, set `post_process=True` when calling inference:
+
+```python
+from core import run_infer_script
+
+run_infer_script(
+    # ... other parameters ...
+    post_process=True,
+    reverb=True,
+    reverb_room_size=0.5,
+    reverb_damping=0.5,
+    # ... effect parameters ...
+)
+```
+
+## Effect Chain
+
+Effects are applied in the following order (rvc/infer/infer.py:134):
+
+1. Reverb
+2. Pitch Shift
+3. Limiter
+4. Gain
+5. Distortion
+6. Chorus
+7. Bitcrush
+8. Clipping
+9. Compressor
+10. Delay
+
+<Note>
+Only enabled effects are added to the processing chain. Disabled effects are skipped entirely.
+</Note>
+
+## Reverb
+
+Adds spatial depth and ambience to the audio.
+
+<ParamField path="reverb" type="bool" default="false">
+  Enable reverb effect
+</ParamField>
+
+<ParamField path="reverb_room_size" type="float" default="0.5">
+  Room size simulation
+  - Range: `0.0` to `1.0`
+  - `0.0` = Small room
+  - `1.0` = Large hall
+</ParamField>
+
+<ParamField path="reverb_damping" type="float" default="0.5">
+  High frequency damping
+  - Range: `0.0` to `1.0`
+  - Higher values = more damped (darker sound)
+  - Default: `0.5`
+</ParamField>
+
+<ParamField path="reverb_wet_level" type="float" default="0.33">
+  Wet signal level (effect amount)
+  - Range: `0.0` to `1.0`
+  - Default: `0.33`
+</ParamField>
+
+<ParamField path="reverb_dry_level" type="float" default="0.4">
+  Dry signal level (original audio)
+  - Range: `0.0` to `1.0`
+  - Default: `0.4`
+</ParamField>
+
+<ParamField path="reverb_width" type="float" default="1.0">
+  Stereo width of reverb
+  - Range: `0.0` to `1.0`
+  - `0.0` = Mono
+  - `1.0` = Full stereo
+</ParamField>
+
+<ParamField path="reverb_freeze_mode" type="float" default="0">
+  Freeze mode (infinite reverb)
+  - Range: `0.0` to `1.0`
+  - `0.0` = Normal decay
+  - `1.0` = Frozen reverb
+</ParamField>
+
+**Use cases:** Adding depth to vocals, simulating concert halls, creating ambient effects
+
+## Pitch Shift
+
+Shift the pitch after conversion (additional to the main pitch parameter).
+
+<ParamField path="pitch_shift" type="bool" default="false">
+  Enable pitch shift effect
+</ParamField>
+
+<ParamField path="pitch_shift_semitones" type="float" default="0">
+  Pitch shift amount in semitones
+  - Range: `-12` to `12` semitones
+  - Positive = higher pitch
+  - Negative = lower pitch
+  - `0` = No shift
+</ParamField>
+
+**Use cases:** Fine-tuning pitch after conversion, creating harmonies, correcting pitch issues
+
+## Limiter
+
+Prevents audio from exceeding a specified threshold, protecting against clipping.
+
+<ParamField path="limiter" type="bool" default="false">
+  Enable limiter effect
+</ParamField>
+
+<ParamField path="limiter_threshold" type="float" default="-6">
+  Threshold in decibels
+  - Range: `-60` to `0` dB
+  - Default: `-6` dB
+  - Lower values = more limiting
+</ParamField>
+
+<ParamField path="limiter_release" type="float" default="0.05">
+  Release time in milliseconds
+  - Range: `0.001` to `1000` ms
+  - Default: `0.05` ms (50 microseconds)
+  - Lower values = faster response
+</ParamField>
+
+**Use cases:** Preventing clipping, controlling dynamics, maximizing loudness
+
+## Gain
+
+Adjust overall volume level.
+
+<ParamField path="gain" type="bool" default="false">
+  Enable gain adjustment
+</ParamField>
+
+<ParamField path="gain_db" type="float" default="0">
+  Gain adjustment in decibels
+  - Range: `-60` to `60` dB
+  - Positive = louder
+  - Negative = quieter
+  - `0` = No change
+</ParamField>
+
+**Use cases:** Volume normalization, boosting quiet audio, reducing loud audio
+
+## Distortion
+
+Adds harmonic distortion for a gritty, aggressive sound.
+
+<ParamField path="distortion" type="bool" default="false">
+  Enable distortion effect
+</ParamField>
+
+<ParamField path="distortion_gain" type="float" default="25">
+  Drive amount in decibels
+  - Range: `0` to `100` dB
+  - Default: `25` dB
+  - Higher values = more distortion
+</ParamField>
+
+**Use cases:** Rock/metal vocals, robotic effects, lo-fi aesthetics, aggressive sound design
+
+## Chorus
+
+Creates a thicker, wider sound by layering slightly detuned copies.
+
+<ParamField path="chorus" type="bool" default="false">
+  Enable chorus effect
+</ParamField>
+
+<ParamField path="chorus_rate" type="float" default="1.0">
+  LFO rate in Hz
+  - Range: `0.1` to `20.0` Hz
+  - Default: `1.0` Hz
+  - Higher = faster modulation
+</ParamField>
+
+<ParamField path="chorus_depth" type="float" default="0.25">
+  Modulation depth
+  - Range: `0.0` to `1.0`
+  - Default: `0.25`
+  - Higher = more detuning
+</ParamField>
+
+<ParamField path="chorus_delay" type="float" default="7">
+  Center delay in milliseconds
+  - Range: `1` to `50` ms
+  - Default: `7` ms
+</ParamField>
+
+<ParamField path="chorus_feedback" type="float" default="0.0">
+  Feedback amount
+  - Range: `0.0` to `1.0`
+  - Default: `0.0`
+  - Higher = more resonance
+</ParamField>
+
+<ParamField path="chorus_mix" type="float" default="0.5">
+  Wet/dry mix
+  - Range: `0.0` to `1.0`
+  - Default: `0.5`
+  - `0.0` = Dry only
+  - `1.0` = Wet only
+</ParamField>
+
+**Use cases:** Thickening vocals, creating ensemble effect, adding shimmer
+
+## Bitcrush
+
+Reduces bit depth for a lo-fi, retro digital sound.
+
+<ParamField path="bitcrush" type="bool" default="false">
+  Enable bitcrush effect
+</ParamField>
+
+<ParamField path="bitcrush_bit_depth" type="int" default="8">
+  Target bit depth
+  - Range: `1` to `16` bits
+  - Default: `8` bits
+  - Lower values = more distortion
+  - Common values: `8` (classic lo-fi), `4` (extreme)
+</ParamField>
+
+**Use cases:** 8-bit/retro game aesthetics, lo-fi hip-hop, degraded audio effects
+
+## Clipping
+
+Hard clips audio at a specified threshold.
+
+<ParamField path="clipping" type="bool" default="false">
+  Enable clipping effect
+</ParamField>
+
+<ParamField path="clipping_threshold" type="float" default="0">
+  Clipping threshold in decibels
+  - Range: `-60` to `0` dB
+  - Default: `0` dB
+  - Lower values = more clipping
+</ParamField>
+
+**Use cases:** Hard limiting, distortion effects, creative clipping artifacts
+
+## Compressor
+
+Reduces dynamic range by lowering loud parts and/or boosting quiet parts.
+
+<ParamField path="compressor" type="bool" default="false">
+  Enable compressor effect
+</ParamField>
+
+<ParamField path="compressor_threshold" type="float" default="0">
+  Threshold in decibels
+  - Range: `-60` to `0` dB
+  - Default: `0` dB
+  - Signals above this level are compressed
+</ParamField>
+
+<ParamField path="compressor_ratio" type="float" default="1">
+  Compression ratio
+  - Range: `1` to `20`
+  - Default: `1` (no compression)
+  - Common values: `4:1`, `8:1`, `20:1` (limiting)
+</ParamField>
+
+<ParamField path="compressor_attack" type="float" default="1.0">
+  Attack time in milliseconds
+  - Range: `0.1` to `100` ms
+  - Default: `1.0` ms
+  - Faster = more aggressive compression
+</ParamField>
+
+<ParamField path="compressor_release" type="float" default="100">
+  Release time in milliseconds
+  - Range: `1` to `1000` ms
+  - Default: `100` ms
+  - Longer = smoother compression
+</ParamField>
+
+**Use cases:** Consistent vocal levels, controlling dynamics, broadcast processing
+
+## Delay
+
+Creates echo effects by repeating audio with a time delay.
+
+<ParamField path="delay" type="bool" default="false">
+  Enable delay effect
+</ParamField>
+
+<ParamField path="delay_seconds" type="float" default="0.5">
+  Delay time in seconds
+  - Range: `0.001` to `5.0` seconds
+  - Default: `0.5` seconds
+  - Common values: `0.25` (quarter note), `0.375` (dotted eighth)
+</ParamField>
+
+<ParamField path="delay_feedback" type="float" default="0.0">
+  Feedback amount
+  - Range: `0.0` to `1.0`
+  - Default: `0.0`
+  - Higher values = more repeats
+  - `0.0` = Single repeat
+</ParamField>
+
+<ParamField path="delay_mix" type="float" default="0.5">
+  Wet/dry mix
+  - Range: `0.0` to `1.0`
+  - Default: `0.5`
+  - `0.0` = Dry only
+  - `1.0` = Wet only
+</ParamField>
+
+**Use cases:** Echo effects, rhythmic repeats, doubling vocals, spatial effects
+
+## Example Configurations
+
+### Broadcast-Ready Vocals
+
+```python
+run_infer_script(
+    post_process=True,
+    compressor=True,
+    compressor_threshold=-20,
+    compressor_ratio=4,
+    compressor_attack=5.0,
+    compressor_release=100,
+    limiter=True,
+    limiter_threshold=-3,
+    limiter_release=0.05
+)
+```
+
+### Concert Hall Ambience
+
+```python
+run_infer_script(
+    post_process=True,
+    reverb=True,
+    reverb_room_size=0.8,
+    reverb_damping=0.4,
+    reverb_wet_level=0.5,
+    reverb_dry_level=0.5,
+    reverb_width=1.0
+)
+```
+
+### Lo-Fi Aesthetic
+
+```python
+run_infer_script(
+    post_process=True,
+    bitcrush=True,
+    bitcrush_bit_depth=8,
+    chorus=True,
+    chorus_rate=0.5,
+    chorus_depth=0.3,
+    gain=True,
+    gain_db=-6
+)
+```
+
+### Aggressive Rock Vocals
+
+```python
+run_infer_script(
+    post_process=True,
+    distortion=True,
+    distortion_gain=35,
+    compressor=True,
+    compressor_threshold=-15,
+    compressor_ratio=6,
+    limiter=True,
+    limiter_threshold=-1
+)
+```
+
+## Technical Implementation
+
+The post-processing pipeline (rvc/infer/infer.py:134) builds a Pedalboard chain dynamically:
+
+```python
+from pedalboard import Pedalboard
+
+board = Pedalboard()
+
+# Effects are conditionally added based on kwargs
+if kwargs.get("reverb", False):
+    board.append(Reverb(...))
+if kwargs.get("pitch_shift", False):
+    board.append(PitchShift(...))
+# ... etc
+
+# Apply effects
+output_audio = board(input_audio, sample_rate)
+```
+
+<Note>
+Post-processing effects are applied to the entire audio after voice conversion is complete. They do not affect the voice conversion process itself.
+</Note>

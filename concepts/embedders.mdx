@@ -1,0 +1,464 @@
+---
+title: Embedders
+description: Speaker embedding models and custom embedder integration
+---
+
+Speaker embedders extract phonetic content from audio while filtering out speaker-specific characteristics. RVC uses these embeddings as input to the text encoder, enabling voice conversion by separating "what is said" from "who says it."
+
+## Overview
+
+Embedders are pre-trained neural networks that convert raw audio into fixed-dimensional feature vectors representing linguistic content. RVC loads these models from `rvc/models/embedders/` and processes audio at 16 kHz to extract frame-level embeddings.
+
+<CardGroup cols={2}>
+  <Card title="Built-in embedders" icon="box">
+    ContentVec, HuBERT variants (Chinese, Japanese, Korean), and Spin models
+  </Card>
+  <Card title="Custom embedders" icon="wand-magic-sparkles">
+    Load your own HuBERT-compatible models for specialized use cases
+  </Card>
+</CardGroup>
+
+## Available embedders
+
+RVC supports six pre-trained embedders with automatic downloading:
+
+### ContentVec
+
+**Best for**: General-purpose voice conversion, English-dominant datasets
+
+- **Architecture**: HuBERT with final projection layer (768D embeddings)
+- **Training data**: English speech corpora
+- **Model size**: ~95 MB
+- **Download source**: `https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/contentvec/`
+
+<Info>
+ContentVec is the **default** and most widely tested embedder for RVC. Use this unless you have specific language requirements.
+</Info>
+
+### HuBERT variants
+
+#### Chinese HuBERT Base
+
+**Best for**: Mandarin Chinese voice conversion
+
+- **Architecture**: HuBERT-base (768D)
+- **Training data**: Large-scale Mandarin speech corpus
+- **Model size**: ~95 MB
+- **Download source**: `https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/chinese_hubert_base/`
+
+#### Japanese HuBERT Base
+
+**Best for**: Japanese voice conversion
+
+- **Architecture**: HuBERT-base (768D)
+- **Training data**: Japanese speech datasets
+- **Model size**: ~95 MB
+- **Download source**: `https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/japanese_hubert_base/`
+
+#### Korean HuBERT Base
+
+**Best for**: Korean voice conversion
+
+- **Architecture**: HuBERT-base (768D)
+- **Training data**: Korean speech datasets
+- **Model size**: ~95 MB
+- **Download source**: `https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/korean_hubert_base/`
+
+<Tabs>
+  <Tab title="Spin v1">
+    **Experimental embedder** focused on speaker-invariant representations.
+    
+    - **Architecture**: Modified HuBERT with additional disentanglement
+    - **Training objective**: Maximizes content preservation while minimizing speaker identity
+    - **Model size**: ~95 MB
+    - **Status**: Requires local installation (no auto-download)
+  </Tab>
+  <Tab title="Spin v2">
+    **Improved version** of Spin v1 with better disentanglement.
+    
+    - **Architecture**: Enhanced Spin with multi-task learning
+    - **Training objective**: Joint optimization for content and prosody separation
+    - **Model size**: ~95 MB
+    - **Status**: Requires local installation (no auto-download)
+  </Tab>
+</Tabs>
+
+## Embedder loading
+
+The embedder loading system is implemented in `rvc/lib/utils.py:209`:
+
+```python
+def load_embedding(embedder_model, custom_embedder=None):
+    from transformers import HubertModel
+    from torch import nn
+    
+    # Custom HuBERT wrapper with projection layer
+    class HubertModelWithFinalProj(HubertModel):
+        def __init__(self, config):
+            super().__init__(config)
+            self.final_proj = nn.Linear(config.hidden_size, config.classifier_proj_size)
+    
+    embedder_root = os.path.join(now_dir, "rvc", "models", "embedders")
+    
+    embedding_list = {
+        "contentvec": os.path.join(embedder_root, "contentvec"),
+        "spin_v1": os.path.join(embedder_root, "spin_v1"),
+        "spin_v2": os.path.join(embedder_root, "spin_v2"),
+        "chinese-hubert-base": os.path.join(embedder_root, "chinese_hubert_base"),
+        "japanese-hubert-base": os.path.join(embedder_root, "japanese_hubert_base"),
+        "korean-hubert-base": os.path.join(embedder_root, "korean_hubert_base"),
+    }
+    
+    online_embedders = {
+        "contentvec": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/contentvec/pytorch_model.bin",
+        "chinese-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/chinese_hubert_base/pytorch_model.bin",
+        "japanese-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/japanese_hubert_base/pytorch_model.bin",
+        "korean-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/korean_hubert_base/pytorch_model.bin",
+    }
+    
+    config_files = {
+        "contentvec": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/contentvec/config.json",
+        "chinese-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/chinese_hubert_base/config.json",
+        "japanese-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/japanese_hubert_base/config.json",
+        "korean-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/korean_hubert_base/config.json",
+    }
+```
+
+### Automatic downloading
+
+If the embedder is not found locally, RVC downloads it automatically:
+
+```python
+if embedder_model in online_embedders:
+    model_path = embedding_list[embedder_model]
+    bin_file = os.path.join(model_path, "pytorch_model.bin")
+    json_file = os.path.join(model_path, "config.json")
+    os.makedirs(model_path, exist_ok=True)
+    
+    if not os.path.exists(bin_file):
+        url = online_embedders[embedder_model]
+        print(f"Downloading {url} to {model_path}...")
+        wget.download(url, out=bin_file)
+    
+    if not os.path.exists(json_file):
+        url = config_files[embedder_model]
+        print(f"Downloading {url} to {model_path}...")
+        wget.download(url, out=json_file)
+
+models = HubertModelWithFinalProj.from_pretrained(model_path)
+return models
+```
+
+<Note>
+**First run**: The initial training or inference run will download the selected embedder. This may take 1-3 minutes depending on your connection.
+</Note>
+
+## Using embedders in inference
+
+The `VoiceConverter` class loads embedders via `load_hubert()` in `rvc/infer/infer.py:68`:
+
+```python
+class VoiceConverter:
+    def __init__(self):
+        self.config = Config()
+        self.hubert_model = None
+        self.last_embedder_model = None
+        ...
+    
+    def load_hubert(self, embedder_model: str, embedder_model_custom: str = None):
+        """
+        Loads the HuBERT model for speaker embedding extraction.
+        
+        Args:
+            embedder_model (str): One of "contentvec", "chinese-hubert-base",
+                                  "japanese-hubert-base", "korean-hubert-base",
+                                  "spin_v1", "spin_v2", or "custom"
+            embedder_model_custom (str): Path to custom embedder if embedder_model="custom"
+        """
+        self.hubert_model = load_embedding(embedder_model, embedder_model_custom)
+        self.hubert_model = self.hubert_model.to(self.config.device).float()
+        self.hubert_model.eval()
+```
+
+### Example usage
+
+```python
+from rvc.infer.infer import VoiceConverter
+
+vc = VoiceConverter()
+
+# Load ContentVec (default)
+vc.load_hubert("contentvec")
+
+# Load Japanese HuBERT
+vc.load_hubert("japanese-hubert-base")
+
+# Load custom embedder
+vc.load_hubert("custom", embedder_model_custom="/path/to/custom_embedder")
+```
+
+## Custom embedders
+
+RVC supports loading custom HuBERT-compatible models for specialized use cases:
+
+### Requirements
+
+Custom embedders must:
+
+1. **Be HuBERT-based**: Use the `transformers.HubertModel` architecture
+2. **Include projection layer**: Output 768D embeddings via `final_proj`
+3. **Have config.json**: Specify `hidden_size` and `classifier_proj_size`
+4. **Process 16 kHz audio**: Match RVC's feature extraction sample rate
+
+### Directory structure
+
+Place custom embedders in `rvc/models/embedders/embedders_custom/`:
+
+```
+rvc/models/embedders/embedders_custom/
+├── my_custom_embedder/
+│   ├── config.json
+│   └── pytorch_model.bin
+└── another_embedder/
+    ├── config.json
+    └── pytorch_model.bin
+```
+
+### Loading custom embedders
+
+```python
+vc = VoiceConverter()
+vc.load_hubert(
+    embedder_model="custom",
+    embedder_model_custom="rvc/models/embedders/embedders_custom/my_custom_embedder"
+)
+```
+
+<Warning>
+If the custom embedder path is invalid, RVC falls back to ContentVec:
+```python
+if embedder_model == "custom":
+    if os.path.exists(custom_embedder):
+        model_path = custom_embedder
+    else:
+        print(f"Custom embedder not found: {custom_embedder}, using contentvec")
+        model_path = embedding_list["contentvec"]
+```
+</Warning>
+
+### Creating custom embedders
+
+To train a custom embedder:
+
+1. **Fine-tune HuBERT**: Use the Hugging Face `transformers` library
+2. **Target language/domain**: Train on your specific use case (e.g., singing, accents, dialects)
+3. **Export model**: Save with `model.save_pretrained(output_dir)`
+4. **Validate output dimensions**: Ensure `final_proj` outputs 768D vectors
+
+Example fine-tuning script:
+
+```python
+from transformers import HubertModel, HubertConfig, Trainer, TrainingArguments
+import torch.nn as nn
+
+class CustomHubertWithProj(HubertModel):
+    def __init__(self, config):
+        super().__init__(config)
+        self.final_proj = nn.Linear(config.hidden_size, config.classifier_proj_size)
+
+config = HubertConfig.from_pretrained("facebook/hubert-base-ls960")
+config.classifier_proj_size = 768
+model = CustomHubertWithProj(config)
+
+# Fine-tune on your dataset
+training_args = TrainingArguments(
+    output_dir="./custom_embedder",
+    per_device_train_batch_size=16,
+    num_train_epochs=10,
+    save_steps=1000,
+    logging_steps=100,
+)
+
+trainer = Trainer(
+    model=model,
+    args=training_args,
+    train_dataset=your_dataset,
+)
+
+trainer.train()
+model.save_pretrained("./custom_embedder")
+```
+
+## Embedder selection guidelines
+
+<AccordionGroup>
+  <Accordion title="Language-specific models">
+    **Use language-matched embedders for best results:**
+    
+    - **Chinese content**: `chinese-hubert-base`
+    - **Japanese content**: `japanese-hubert-base`
+    - **Korean content**: `korean-hubert-base`
+    - **English/multilingual**: `contentvec`
+    
+    Language-specific models capture phonetic nuances better than generic embedders.
+  </Accordion>
+  
+  <Accordion title="ContentVec vs HuBERT">
+    **ContentVec** is a variant of HuBERT trained with:
+    - Larger training corpus
+    - Improved self-supervised objectives
+    - Better speaker disentanglement
+    
+    **Advantage**: More robust to diverse speakers and recording conditions.
+    
+    **Use HuBERT variants** when:
+    - Training on a specific language
+    - Dataset has consistent recording quality
+    - Embedder is pre-trained on target domain
+  </Accordion>
+  
+  <Accordion title="Spin embedders">
+    **Spin v1/v2** focuses on speaker-invariant representations through:
+    - Adversarial training against speaker classifiers
+    - Contrastive learning for content preservation
+    - Multi-task objectives for disentanglement
+    
+    **When to use**:
+    - Extreme voice conversion (male ↔ female)
+    - Cross-lingual conversion
+    - Few-shot voice cloning
+    
+    **Trade-offs**:
+    - May lose some prosodic information
+    - Requires careful hyperparameter tuning
+    - Less tested than ContentVec
+  </Accordion>
+  
+  <Accordion title="Custom embedders">
+    **Build custom embedders for**:
+    - Specialized domains (opera singing, rap, podcasts)
+    - Low-resource languages not covered by built-in models
+    - Proprietary datasets with unique characteristics
+    
+    **Requirements**:
+    - Sufficient training data (10+ hours recommended)
+    - HuBERT-compatible architecture
+    - Validation against ContentVec baseline
+  </Accordion>
+</AccordionGroup>
+
+## Embedder output format
+
+All embedders produce frame-level embeddings with:
+
+- **Dimensions**: 768D feature vectors
+- **Frame rate**: 50 Hz (20 ms frames at 16 kHz input)
+- **Data type**: `torch.float32`
+- **Shape**: `(batch_size, sequence_length, 768)`
+
+These embeddings are passed to the text encoder's `emb_phone` linear layer:
+
+```python
+class TextEncoder(nn.Module):
+    def __init__(self, ..., embedding_dim, ...):
+        self.emb_phone = nn.Linear(embedding_dim, hidden_channels)  # 768 → hidden_channels
+```
+
+## Performance considerations
+
+<Tabs>
+  <Tab title="Inference speed">
+    Embedder extraction is performed **once** per input audio:
+    
+    - **CPU**: ~0.1-0.3x realtime (1 second audio → 3-10 seconds processing)
+    - **GPU (CUDA)**: ~5-10x realtime (1 second audio → 0.1-0.2 seconds processing)
+    
+    For batch inference, embedders benefit significantly from GPU acceleration.
+  </Tab>
+  <Tab title="Memory usage">
+    Embedder memory requirements:
+    
+    - **Model size**: ~350-400 MB VRAM/RAM
+    - **Activation memory**: ~50-100 MB per minute of audio
+    - **Peak usage**: Occurs during forward pass through transformer layers
+    
+    For long audio files (>10 minutes), consider chunked processing.
+  </Tab>
+  <Tab title="Caching">
+    RVC caches embedder models after first load:
+    
+    ```python
+    if self.last_embedder_model != embedder_model:
+        self.load_hubert(embedder_model, embedder_model_custom)
+        self.last_embedder_model = embedder_model
+    ```
+    
+    Switching embedders mid-session requires reloading the model.
+  </Tab>
+</Tabs>
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Download failures">
+    **Symptom**: `wget.download()` hangs or fails
+    
+    **Solutions**:
+    1. Check internet connection and firewall settings
+    2. Manually download from Hugging Face URLs
+    3. Place files in correct directory structure:
+       ```
+       rvc/models/embedders/<model_name>/
+       ├── config.json
+       └── pytorch_model.bin
+       ```
+  </Accordion>
+  
+  <Accordion title="Custom embedder not loading">
+    **Symptom**: Falls back to ContentVec despite providing custom path
+    
+    **Checks**:
+    1. Verify path is absolute or relative to working directory
+    2. Ensure `config.json` and `pytorch_model.bin` exist
+    3. Check `config.json` includes `classifier_proj_size=768`
+    4. Validate model architecture matches HuBERT
+  </Accordion>
+  
+  <Accordion title="CUDA out of memory">
+    **Symptom**: OOM error during embedder forward pass
+    
+    **Solutions**:
+    1. Reduce batch size in inference/training
+    2. Use CPU for embedder extraction:
+       ```python
+       self.hubert_model = self.hubert_model.to("cpu")
+       ```
+    3. Process audio in shorter chunks (< 30 seconds)
+    4. Enable gradient checkpointing (training only)
+  </Accordion>
+  
+  <Accordion title="Poor conversion quality">
+    **Symptom**: Voice conversion lacks speaker similarity or clarity
+    
+    **Debugging**:
+    1. Verify embedder matches training language/domain
+    2. Check if model was trained with same embedder
+    3. Try ContentVec as baseline
+    4. Inspect embedder output dimensions and data types
+    5. Ensure 16 kHz audio preprocessing is correct
+  </Accordion>
+</AccordionGroup>
+
+## Related pages
+
+<CardGroup cols={3}>
+  <Card title="Architecture" icon="diagram-project" href="/concepts/architecture">
+    See how embedders integrate into the RVC pipeline
+  </Card>
+  <Card title="Vocoders" icon="waveform" href="/concepts/vocoders">
+    Neural vocoders for audio synthesis
+  </Card>
+  <Card title="Preprocessing" icon="filter" href="/concepts/preprocessing">
+    Prepare audio datasets for training
+  </Card>
+</CardGroup>

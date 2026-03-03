@@ -1,0 +1,412 @@
+---
+title: Discriminators
+description: Multi-scale, multi-period, and multi-resolution discriminators for adversarial training
+---
+
+## Overview
+
+Discriminators evaluate the quality of generated audio waveforms during adversarial training. Codename RVC Fork implements multiple discriminator architectures that analyze audio at different scales, periods, and resolutions.
+
+Located in `rvc/lib/algorithm/discriminators/`
+
+## Discriminator Types
+
+### Multi-Period Discriminator (MPD)
+
+Analyzes audio at multiple periodicities to detect temporal patterns.
+
+### Multi-Scale Discriminator (MSD)
+
+Operates on audio at different temporal resolutions via average pooling.
+
+### Multi-Resolution Discriminator (MRD)
+
+Analyzes STFT spectrograms at multiple FFT sizes and hop lengths.
+
+---
+
+## MultiPeriodDiscriminator
+
+Discriminates audio by reshaping into different periods.
+
+### Class Definition
+
+```python
+class MultiPeriodDiscriminator(torch.nn.Module):
+    def __init__(
+        self,
+        use_spectral_norm: bool = False,
+        use_checkpointing: bool = False
+    )
+```
+
+### Parameters
+
+<ParamField path="use_spectral_norm" type="bool" default="False">
+  Use spectral normalization instead of weight normalization
+</ParamField>
+
+<ParamField path="use_checkpointing" type="bool" default="False">
+  Enable gradient checkpointing to save memory
+</ParamField>
+
+### Forward Method
+
+```python
+def forward(
+    y: torch.Tensor,
+    y_hat: torch.Tensor
+) -> Tuple[List, List, List, List]
+```
+
+<ParamField path="y" type="torch.Tensor" required>
+  Real audio waveform `[batch, 1, time]`
+</ParamField>
+
+<ParamField path="y_hat" type="torch.Tensor" required>
+  Generated audio waveform `[batch, 1, time]`
+</ParamField>
+
+**Returns:**
+- `y_d_rs`: List of discriminator outputs for real audio
+- `y_d_gs`: List of discriminator outputs for generated audio
+- `fmap_rs`: List of feature maps from real audio
+- `fmap_gs`: List of feature maps from generated audio
+
+### Architecture
+
+```python
+periods = [2, 3, 5, 7, 11, 17, 23, 37]
+```
+
+Creates 8 sub-discriminators, each analyzing audio at a different period:
+
+<CodeGroup>
+```python Period Reshaping
+# For period=5, audio is reshaped:
+# [batch, 1, 12000] -> [batch, 1, 2400, 5]
+# Then 2D convolutions analyze the periodic structure
+
+b, c, t = x.shape
+if t % self.period != 0:
+    n_pad = self.period - (t % self.period)
+    x = F.pad(x, (0, n_pad), "reflect")
+x = x.view(b, c, -1, self.period)
+```
+
+```python Conv2D Layers
+self.convs = [
+    Conv2d(1, 32, (5, 1), (3, 1)),    # [batch, 32, H, period]
+    Conv2d(32, 128, (5, 1), (3, 1)),  # [batch, 128, H, period]
+    Conv2d(128, 512, (5, 1), (3, 1)), # [batch, 512, H, period]
+    Conv2d(512, 1024, (5, 1), (3, 1)),
+    Conv2d(1024, 1024, (5, 1), (1, 1)),
+]
+self.conv_post = Conv2d(1024, 1, (3, 1))
+```
+</CodeGroup>
+
+### DiscriminatorP (Sub-Discriminator)
+
+```python
+class DiscriminatorP(torch.nn.Module):
+    def __init__(
+        self,
+        period: int,
+        kernel_size: int = 5,
+        stride: int = 3,
+        use_spectral_norm: bool = False,
+    )
+```
+
+<ParamField path="period" type="int" required>
+  Period for reshaping (2, 3, 5, 7, 11, 17, 23, or 37)
+</ParamField>
+
+<ParamField path="kernel_size" type="int" default="5">
+  Convolutional kernel size (height, 1)
+</ParamField>
+
+<ParamField path="stride" type="int" default="3">
+  Stride for downsampling
+</ParamField>
+
+### Example
+
+```python
+from rvc.lib.algorithm.discriminators.single.mpd_discriminator import MultiPeriodDiscriminator
+
+mpd = MultiPeriodDiscriminator(
+    use_spectral_norm=False,
+    use_checkpointing=False,
+)
+
+# During training
+y_d_rs, y_d_gs, fmap_rs, fmap_gs = mpd(real_audio, generated_audio)
+```
+
+---
+
+## MultiScaleDiscriminator_RVC
+
+RVC variant that analyzes audio at a single scale with grouped convolutions.
+
+### Class Definition
+
+```python
+class MultiScaleDiscriminator_RVC(torch.nn.Module):
+    def __init__(
+        self,
+        use_spectral_norm: bool = False,
+        use_checkpointing: bool = False
+    )
+```
+
+### Forward Method
+
+```python
+def forward(
+    y: torch.Tensor,
+    y_hat: torch.Tensor
+) -> Tuple[List, List, List, List]
+```
+
+### DiscriminatorS Architecture
+
+```python
+class DiscriminatorS(torch.nn.Module):
+    # Grouped 1D convolutions for efficiency
+    convs = [
+        Conv1d(1, 16, 15, 1, padding=7),
+        Conv1d(16, 64, 41, 4, groups=4, padding=20),
+        Conv1d(64, 256, 41, 4, groups=16, padding=20),
+        Conv1d(256, 1024, 41, 4, groups=64, padding=20),
+        Conv1d(1024, 1024, 41, 4, groups=256, padding=20),
+        Conv1d(1024, 1024, 5, 1, padding=2),
+    ]
+    conv_post = Conv1d(1024, 1, 3, 1, padding=1)
+```
+
+<Expandable title="Grouped Convolutions">
+**Why grouped convolutions?**
+
+- Reduces parameters while maintaining receptive field
+- Encourages diverse feature learning across groups
+- More efficient than standard convolutions
+- Used extensively in MobileNet and EfficientNet
+
+Example: `Conv1d(1024, 1024, 41, 4, groups=256)`
+- Splits 1024 channels into 256 groups
+- Each group processes 4 input channels -> 4 output channels
+- Total parameters: `41 * 4 * 4 * 256 = 167,936` vs `41 * 1024 * 1024 = 42,991,616`
+</Expandable>
+
+---
+
+## MultiResolutionDiscriminator
+
+Analyzes STFT spectrograms at multiple resolutions.
+
+### Class Definition
+
+```python
+class MultiResolutionDiscriminator(nn.Module):
+    def __init__(self, **kwargs)
+```
+
+### Configuration
+
+```python
+resolutions = [
+    [1024, 120, 600],  # [n_fft, hop_length, win_length]
+    [2048, 240, 1200],
+    [512, 50, 240],
+]
+```
+
+### Forward Method
+
+```python
+def forward(
+    y: torch.Tensor,
+    y_hat: torch.Tensor
+) -> Tuple[List, List, List, List]
+```
+
+### DiscriminatorR Architecture
+
+```python
+class DiscriminatorR(nn.Module):
+    def __init__(self, cfg: AttrDict, resolution: List[List[int]])
+```
+
+**Process:**
+
+1. Compute STFT spectrogram
+2. Apply 2D convolutions on magnitude spectrogram
+3. Output discriminator score
+
+<CodeGroup>
+```python STFT Computation
+def spectrogram(self, x: torch.Tensor) -> torch.Tensor:
+    n_fft, hop_length, win_length = self.resolution
+    window = torch.hann_window(win_length, device=x.device)
+    
+    # Reflection padding
+    x = F.pad(x, (int((n_fft - hop_length) / 2), 
+                  int((n_fft - hop_length) / 2)), 
+              mode="reflect")
+    
+    # STFT
+    x = torch.stft(
+        x.squeeze(1),
+        n_fft=n_fft,
+        hop_length=hop_length,
+        win_length=win_length,
+        window=window,
+        center=False,
+        return_complex=True,
+    )
+    
+    # Magnitude
+    mag = torch.norm(x, p=2, dim=-1)
+    return mag
+```
+
+```python Conv2D Processing
+self.convs = [
+    weight_norm(Conv2d(1, 32, (3, 9), padding=(1, 4))),
+    weight_norm(Conv2d(32, 32, (3, 9), stride=(1, 2), padding=(1, 4))),
+    weight_norm(Conv2d(32, 32, (3, 9), stride=(1, 2), padding=(1, 4))),
+    weight_norm(Conv2d(32, 32, (3, 9), stride=(1, 2), padding=(1, 4))),
+    weight_norm(Conv2d(32, 32, (3, 3), padding=(1, 1))),
+]
+self.conv_post = weight_norm(Conv2d(32, 1, (3, 3), padding=(1, 1)))
+```
+</CodeGroup>
+
+---
+
+## CombinedDiscriminator
+
+Wrapper that combines multiple discriminator types.
+
+### Class Definition
+
+```python
+class CombinedDiscriminator(torch.nn.Module):
+    def __init__(self, discriminators: List[torch.nn.Module])
+```
+
+### Forward Method
+
+```python
+def forward(
+    y: torch.Tensor,
+    y_hat: torch.Tensor
+) -> Tuple[List, List, List, List]
+```
+
+### Example Usage
+
+```python
+from rvc.lib.algorithm.discriminator_wrapper import CombinedDiscriminator
+from rvc.lib.algorithm.custom_discriminators import (
+    MultiPeriodDiscriminator,
+    MultiScaleSubbandCQTDiscriminator,
+    MultiScaleSTFTDiscriminator,
+)
+
+# Combine multiple discriminators
+discriminator = CombinedDiscriminator([
+    MultiPeriodDiscriminator(),
+    MultiScaleSubbandCQTDiscriminator(),
+    MultiScaleSTFTDiscriminator(),
+])
+
+# Forward pass
+y_d_rs, y_d_gs, fmap_rs, fmap_gs = discriminator(real_audio, fake_audio)
+```
+
+---
+
+## Training Integration
+
+Discriminators are used to compute adversarial and feature matching losses:
+
+<CodeGroup>
+```python Adversarial Loss
+def discriminator_loss(disc_real_outputs, disc_generated_outputs):
+    loss = 0
+    for dr, dg in zip(disc_real_outputs, disc_generated_outputs):
+        r_loss = torch.mean((1 - dr) ** 2)
+        g_loss = torch.mean(dg ** 2)
+        loss += (r_loss + g_loss)
+    return loss
+```
+
+```python Generator Adversarial Loss
+def generator_loss(disc_outputs):
+    loss = 0
+    for dg in disc_outputs:
+        loss += torch.mean((1 - dg) ** 2)
+    return loss
+```
+
+```python Feature Matching Loss
+def feature_loss(fmap_r, fmap_g):
+    loss = 0
+    for dr, dg in zip(fmap_r, fmap_g):
+        for rl, gl in zip(dr, dg):
+            loss += torch.mean(torch.abs(rl - gl))
+    return loss * 2  # Feature matching weight
+```
+</CodeGroup>
+
+## Discriminator Comparison
+
+| Discriminator | Input | Focus | Advantages |
+|--------------|-------|-------|------------|
+| **MPD** | Waveform | Periodic patterns | Detects pitch artifacts |
+| **MSD** | Waveform | Multi-scale time | Captures temporal structure |
+| **MRD** | STFT | Frequency content | Spectral accuracy |
+| **MSSBCQT** | CQT | Musical harmonics | Better for singing |
+| **MSSTFT** | Multi-STFT | Multi-resolution | Comprehensive spectral |
+
+## Advanced Discriminators
+
+<Expandable title="MultiScaleSubbandCQTDiscriminator">
+Uses Constant-Q Transform (CQT) instead of STFT:
+- Logarithmically spaced frequency bins
+- Better for harmonic content
+- More aligned with human perception
+- Excellent for singing voice
+
+Located in `rvc/lib/algorithm/discriminators/single/mssbcqt_discriminator.py`
+</Expandable>
+
+<Expandable title="MultiScaleSTFTDiscriminator">
+Multiple STFT discriminators with different FFT sizes:
+- Captures both fine and coarse spectral features
+- Similar to MRD but with different architecture
+- Better gradient flow
+
+Located in `rvc/lib/algorithm/discriminators/UNKN/msstftd.py`
+</Expandable>
+
+<Expandable title="HolisticMultiDomainDiscriminator (HMDD)">
+Combines MPD, MSD, and MRD in a single unified architecture:
+- Residual-wise design
+- Shared feature extraction
+- More parameter efficient
+- State-of-the-art performance
+
+Located in `rvc/lib/algorithm/discriminators/multi/hmdd.py`
+</Expandable>
+
+## Source References
+
+- `rvc/lib/algorithm/discriminator_wrapper.py:7`
+- `rvc/lib/algorithm/discriminators/single/mpd_discriminator.py:9`
+- `rvc/lib/algorithm/discriminators/single/msd_discriminator_rvc.py:9`
+- `rvc/lib/algorithm/discriminators/single/mrd_discriminator.py:13`

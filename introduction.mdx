@@ -1,0 +1,144 @@
+---
+title: Introduction
+description: Advanced voice conversion AI framework with custom vocoders, validation metrics, and cutting-edge ML features
+---
+
+# Codename RVC Fork
+
+An advanced voice conversion AI/ML framework based on Applio, featuring custom neural vocoder architectures, sophisticated training validation, and experimental ML enhancements.
+
+## What is Codename RVC Fork?
+
+Codename RVC Fork is a feature-rich voice conversion framework that extends Applio with advanced capabilities for training and deploying high-quality voice conversion models. It introduces custom vocoder architectures (RefineGAN, RingFormer, PCPH-GAN), hold-out validation mechanisms with multiple audio quality metrics, and a wide array of experimental features for researchers and power users.
+
+<Note>
+  This is a personal take on Applio with more advanced features and custom architectures. Models trained with this fork may have limited or no cross-compatibility with other RVC implementations depending on the vocoder used.
+</Note>
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Multiple vocoder architectures" icon="wave-square">
+    Choose from HiFi-GAN (RVC), RefineGAN, RingFormer, and PCPH-GAN vocoders with different discriminator combinations (MPD, MSD, MRD)
+  </Card>
+  
+  <Card title="Hold-out validation" icon="chart-line">
+    Real-time training validation with L1 MEL, mrSTFT, PESQ, and SI-SDR metrics for objective quality assessment
+  </Card>
+  
+  <Card title="Advanced embedders" icon="microchip">
+    Support for Spin embedder and other embedding models beyond standard RVC
+  </Card>
+  
+  <Card title="Multiple optimizers" icon="rocket">
+    AdamW (with optimi variant for bf16), RAdam, AdamSPD, Ranger21, DiffGrad, and Prodigy optimizers
+  </Card>
+  
+  <Card title="ML-based preprocessing" icon="scissors">
+    Custom ML-based silence truncation approach using SmartCutter for better dataset preparation
+  </Card>
+  
+  <Card title="Advanced loss functions" icon="function">
+    Multiple adversarial losses (lsgan, hinge, tprls) and spectral losses (multi-scale L1 mel, multi-resolution STFT)
+  </Card>
+  
+  <Card title="VITS2 enhancements" icon="brain">
+    Transformer-enhanced normalizing flow and speaker-conditioned text encoder support
+  </Card>
+  
+  <Card title="Enhanced training controls" icon="sliders">
+    Fine-grained control over learning rates, schedulers, linear warmup, KL loss annealing, and more
+  </Card>
+</CardGroup>
+
+## Vocoder architectures
+
+<Info>
+  Each architecture requires its own dedicated pretrained models. Not all architectures have pretrained models available.
+</Info>
+
+### HiFi-GAN (RVC architecture)
+
+The original RVC architecture using HiFi-GAN with MPD and MSD discriminators.
+
+- **Pretrains**: Auto-downloaded on first launch
+- **Sample rates**: 48kHz, 40kHz, 32kHz
+- **Compatibility**: Cross-compatible with RVC, Applio, and Codename RVC Fork
+
+### RefineGAN (Fork/Applio architecture)
+
+Custom architecture using RefineGAN with MPD and MSD discriminators.
+
+- **Pretrains**: Available (see Discord server for details)
+- **Sample rates**: Various
+- **Compatibility**: Limited cross-compatibility with Codename RVC Fork and Applio
+
+### RingFormer (Fork architecture)
+
+Custom architecture using RingFormer with MPD, MSD, and MRD discriminators.
+
+- **Pretrains**: Not currently available
+- **Sample rates**: 24kHz, 32kHz, 40kHz, 48kHz
+- **Compatibility**: Not cross-compatible (Codename RVC Fork only)
+
+### PCPH-GAN (Fork architecture)
+
+Experimental custom architecture using PCPH-GAN with MPD, MSD, and MRD discriminators.
+
+- **Pretrains**: Currently in test/prototyping phase
+- **Sample rates**: 32kHz, 40kHz, 48kHz
+- **Compatibility**: Not cross-compatible (Codename RVC Fork only)
+
+## Get started
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install Codename RVC Fork with Miniconda and all dependencies
+  </Card>
+  
+  <Card title="Quickstart" icon="bolt" href="/quickstart">
+    Launch the UI and run your first voice conversion
+  </Card>
+</CardGroup>
+
+## Important considerations
+
+<Warning>
+  Experimental features are experimental for a reason. If you don't understand what a feature does or how it works, avoid using it. Some experimental features may be unstable or subject to change.
+</Warning>
+
+### Dataset requirements
+
+For optimal results and proper validation metrics, datasets must be:
+
+- **Compressed**: Apply peak or RMS compression if necessary
+- **Silence-truncated**: Absolutely required for proper training
+- **Properly segmented**: Use 'simple' method for preprocessing (even 3-second segments)
+- **Normalized**: Enable loudness normalization in the UI
+- **Auto-tuned**: Enable automatic LUFS range finder for loudness normalization
+
+<Note>
+  Expect issues with PESQ validation and data alignment if these requirements are not met.
+</Note>
+
+## Community and support
+
+Join the community Discord server for:
+
+- Up-to-date information on new features
+- Support and troubleshooting
+- Pretrained model downloads
+- Collaboration opportunities
+
+[Join Codename's Sanctuary](https://discord.gg/nQFpNBvvd3)
+
+## Referenced projects
+
+Codename RVC Fork builds upon and references:
+
+- [RingFormer](https://github.com/seongho608/RingFormer)
+- [RiFornet](https://github.com/Respaired/RiFornet_Vocoder)
+- [BigVGAN](https://github.com/NVIDIA/BigVGAN)
+- [Pytorch-Snake](https://github.com/falkaer/pytorch-snake)
+- [wavehax](https://github.com/chomeyama/wavehax)
+- [SmartCutter](https://github.com/codename0og/SmartCutter) (ML-based silence truncation)

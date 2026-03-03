@@ -1,0 +1,501 @@
+---
+title: Generators
+description: Vocoder generator architectures for audio synthesis
+---
+
+## Overview
+
+Generator modules convert latent representations into audio waveforms. Codename RVC Fork implements multiple vocoder architectures optimized for voice conversion.
+
+All generators are located in `rvc/lib/algorithm/generators/`
+
+## HiFiGANGenerator
+
+Baseline HiFi-GAN generator without pitch conditioning.
+
+### Class Definition
+
+```python
+class HiFiGANGenerator(torch.nn.Module):
+    def __init__(
+        self,
+        initial_channel: int,
+        resblock_kernel_sizes: list,
+        resblock_dilation_sizes: list,
+        upsample_rates: list,
+        upsample_initial_channel: int,
+        upsample_kernel_sizes: list,
+        gin_channels: int = 0,
+    )
+```
+
+### Parameters
+
+<ParamField path="initial_channel" type="int" required>
+  Number of input channels from encoder
+</ParamField>
+
+<ParamField path="resblock_kernel_sizes" type="list" required>
+  Kernel sizes for residual blocks (e.g., `[3, 7, 11]`)
+</ParamField>
+
+<ParamField path="resblock_dilation_sizes" type="list" required>
+  Dilation rates for each residual block (e.g., `[[1,3,5], [1,3,5], [1,3,5]]`)
+</ParamField>
+
+<ParamField path="upsample_rates" type="list" required>
+  Upsampling factors for each layer (e.g., `[8, 8, 2, 2]`)
+</ParamField>
+
+<ParamField path="upsample_initial_channel" type="int" required>
+  Starting channel count for upsampling layers
+</ParamField>
+
+<ParamField path="upsample_kernel_sizes" type="list" required>
+  Kernel sizes for transposed convolutions
+</ParamField>
+
+<ParamField path="gin_channels" type="int" default="0">
+  Global conditioning channels (0 = no conditioning)
+</ParamField>
+
+### Forward Method
+
+```python
+def forward(x: torch.Tensor, g: Optional[torch.Tensor] = None) -> torch.Tensor
+```
+
+**Returns:** Audio waveform `[batch, 1, time]`
+
+### Example
+
+```python
+from rvc.lib.algorithm.generators import HiFiGANGenerator
+
+generator = HiFiGANGenerator(
+    initial_channel=192,
+    resblock_kernel_sizes=[3, 7, 11],
+    resblock_dilation_sizes=[[1,3,5], [1,3,5], [1,3,5]],
+    upsample_rates=[8, 8, 2, 2],
+    upsample_initial_channel=512,
+    upsample_kernel_sizes=[16, 16, 4, 4],
+    gin_channels=256,
+)
+
+audio = generator(latent, speaker_embedding)
+```
+
+---
+
+## HiFiGANNSFGenerator
+
+Neural Source Filter HiFi-GAN with pitch conditioning.
+
+### Class Definition
+
+```python
+class HiFiGANNSFGenerator(torch.nn.Module):
+    def __init__(
+        self,
+        initial_channel: int,
+        resblock_kernel_sizes: list,
+        resblock_dilation_sizes: list,
+        upsample_rates: list,
+        upsample_initial_channel: int,
+        upsample_kernel_sizes: list,
+        gin_channels: int,
+        sr: int,
+        checkpointing: bool = False,
+    )
+```
+
+### Additional Parameters
+
+<ParamField path="sr" type="int" required>
+  Sample rate (24000 or 48000)
+</ParamField>
+
+<ParamField path="checkpointing" type="bool" default="False">
+  Enable gradient checkpointing to save memory
+</ParamField>
+
+### Forward Method
+
+```python
+def forward(
+    x: torch.Tensor,
+    f0: torch.Tensor,
+    g: Optional[torch.Tensor] = None
+) -> torch.Tensor
+```
+
+<ParamField path="x" type="torch.Tensor" required>
+  Latent features `[batch, channels, time]`
+</ParamField>
+
+<ParamField path="f0" type="torch.Tensor" required>
+  Fundamental frequency (F0) curve `[batch, time]`
+</ParamField>
+
+<ParamField path="g" type="torch.Tensor">
+  Speaker embedding conditioning
+</ParamField>
+
+### Neural Source Filter
+
+The NSF module generates harmonic excitation signals:
+
+<CodeGroup>
+```python SourceModuleHnNSF
+class SourceModuleHnNSF(torch.nn.Module):
+    def __init__(
+        self,
+        sample_rate: int,
+        harmonic_num: int = 0,
+        sine_amp: float = 0.1,
+        add_noise_std: float = 0.003,
+        voiced_threshold: float = 0,
+    )
+```
+
+```python SineGenerator
+class SineGenerator(torch.nn.Module):
+    # Generates sine waves with harmonics
+    # Adds noise for unvoiced segments
+    # Outputs voiced/unvoiced mask
+```
+</CodeGroup>
+
+### Example
+
+```python
+from rvc.lib.algorithm.generators import HiFiGANNSFGenerator
+
+generator = HiFiGANNSFGenerator(
+    initial_channel=192,
+    resblock_kernel_sizes=[3, 7, 11],
+    resblock_dilation_sizes=[[1,3,5], [1,3,5], [1,3,5]],
+    upsample_rates=[12, 10, 2, 2],
+    upsample_initial_channel=512,
+    upsample_kernel_sizes=[24, 20, 4, 4],
+    gin_channels=256,
+    sr=48000,
+)
+
+audio = generator(latent, f0_curve, speaker_embedding)
+```
+
+---
+
+## RefineGANGenerator
+
+Advanced generator with formant-preserving F0 integration.
+
+### Class Definition
+
+```python
+class RefineGANGenerator(nn.Module):
+    def __init__(
+        self,
+        sample_rate: int = 44100,
+        downsample_rates: tuple[int] = (2, 2, 8, 8),
+        upsample_rates: tuple[int] = (8, 8, 2, 2),
+        leaky_relu_slope: float = 0.2,
+        num_mels: int = 128,
+        start_channels: int = 16,
+        gin_channels: int = 256,
+        checkpointing: bool = False,
+        upsample_initial_channel=512,
+    )
+```
+
+### Architecture Features
+
+- **Parallel Residual Blocks**: Multiple kernel sizes processed in parallel
+- **Adaptive Instance Normalization**: Dynamic feature scaling with learned noise
+- **F0 Downsampling Path**: Preserves formants during pitch manipulation
+- **Anti-Aliasing**: Kaiser windowed sinc resampling
+
+### Forward Method
+
+```python
+def forward(
+    mel: torch.Tensor,
+    f0: torch.Tensor,
+    g: torch.Tensor = None
+) -> torch.Tensor
+```
+
+<ParamField path="mel" type="torch.Tensor" required>
+  Mel-spectrogram `[batch, num_mels, time]`
+</ParamField>
+
+<ParamField path="f0" type="torch.Tensor" required>
+  F0 curve `[batch, time]`
+</ParamField>
+
+### Unique Components
+
+<Expandable title="ParallelResBlock">
+```python
+class ParallelResBlock(nn.Module):
+    # Applies residual blocks with kernel sizes (3, 7, 11) in parallel
+    # Averages outputs for multi-scale feature extraction
+    # Uses AdaIN for adaptive normalization
+```
+</Expandable>
+
+<Expandable title="AdaIN (Adaptive Instance Normalization)">
+```python
+class AdaIN(nn.Module):
+    # Adds learnable Gaussian noise
+    # Helps with generalization and texture
+    # Applied before each residual block
+```
+</Expandable>
+
+---
+
+## RingFormerGenerator
+
+State-of-the-art generator with Conformer blocks and iSTFT synthesis.
+
+### Class Definition
+
+```python
+class RingFormerGenerator(nn.Module):
+    def __init__(
+        self,
+        initial_channel,
+        resblock_kernel_sizes,
+        resblock_dilation_sizes,
+        upsample_rates,
+        upsample_initial_channel,
+        upsample_kernel_sizes,
+        gen_istft_n_fft,
+        gen_istft_hop_size,
+        gin_channels,
+        sr,
+        harmonic_num=8,
+        checkpointing: bool = False,
+    )
+```
+
+### Additional Parameters
+
+<ParamField path="gen_istft_n_fft" type="int" required>
+  FFT size for iSTFT (24kHz: 60, 48kHz: 120)
+</ParamField>
+
+<ParamField path="gen_istft_hop_size" type="int" required>
+  Hop size for iSTFT (24kHz: 15, 48kHz: 30)
+</ParamField>
+
+<ParamField path="harmonic_num" type="int" default="8">
+  Number of harmonics in source module
+</ParamField>
+
+### Forward Method
+
+```python
+def forward(
+    x: torch.Tensor,
+    f0: torch.Tensor,
+    g: Optional[torch.Tensor] = None
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+```
+
+**Returns:**
+- `out`: Audio waveform
+- `spec`: Magnitude spectrogram
+- `phase`: Phase spectrogram
+
+### Architecture Highlights
+
+<CodeGroup>
+```python Conformer Blocks
+# Applies Conformer after each upsampling stage
+self.conformers.append(
+    Conformer(
+        dim=channels,
+        depth=2,
+        dim_head=64,
+        heads=8,
+        ff_mult=4,
+        conv_expansion_factor=2,
+        conv_kernel_size=31,
+    )
+)
+```
+
+```python Snake Activation
+# Uses SnakeBeta activation in residual blocks
+# Learnable alpha and beta parameters
+# Better than LeakyReLU for audio
+x = x + (1/alpha) * (torch.sin(alpha * x) ** 2)
+```
+
+```python iSTFT Synthesis
+# Predicts magnitude and phase
+spec = torch.exp(x[:, :n_fft//2+1, :])
+phase = torch.sin(x[:, n_fft//2+1:, :])
+out = stft.inverse(spec, phase)
+```
+</CodeGroup>
+
+### Example
+
+```python
+from rvc.lib.algorithm.generators import RingFormerGeneratorPrior
+
+generator = RingFormerGeneratorPrior(
+    initial_channel=192,
+    resblock_kernel_sizes=[3, 7, 11],
+    resblock_dilation_sizes=[[1,3,5], [1,3,5], [1,3,5]],
+    upsample_rates=[4, 4],
+    upsample_initial_channel=512,
+    upsample_kernel_sizes=[8, 8],
+    gen_istft_n_fft=120,
+    gen_istft_hop_size=30,
+    gin_channels=256,
+    sr=48000,
+)
+
+audio, spec, phase = generator(latent, f0_curve, speaker_embedding)
+```
+
+---
+
+## PCPH_GAN_Generator
+
+Pseudo-Constant-Power Harmonic GAN with efficient O(1) harmonic generation.
+
+### Class Definition
+
+```python
+class PCPH_GAN_Generator(nn.Module):
+    def __init__(
+        self,
+        initial_channel,
+        resblock_kernel_sizes,
+        resblock_dilation_sizes,
+        upsample_rates,
+        upsample_initial_channel,
+        upsample_kernel_sizes,
+        gin_channels,
+        sr,
+        checkpointing: bool = False,
+        use_inplace: bool = True,
+    )
+```
+
+### Additional Parameters
+
+<ParamField path="use_inplace" type="bool" default="True">
+  Use in-place operations for memory efficiency
+</ParamField>
+
+### Forward Method
+
+```python
+def forward(
+    x: torch.Tensor,
+    f0: torch.Tensor,
+    g: Optional[torch.Tensor] = None
+) -> torch.Tensor
+```
+
+### PCPH Harmonic Generation
+
+The core innovation is the `pcph_generator_v2` function:
+
+```python
+def pcph_generator_v2(
+    f0: torch.Tensor,
+    hop_length: int,
+    sample_rate: int,
+    random_init_phase: bool = True,
+    power_factor: float = 0.1,
+    max_frequency: Optional[float] = None,
+    pchip_upsampler: bool = True,
+) -> Tuple[torch.Tensor, torch.Tensor]
+```
+
+<Expandable title="PCPH Algorithm">
+**Pseudo-Constant-Power Harmonic** synthesis:
+
+1. **F0 Upsampling**: PCHIP interpolation for smooth F0 curves
+2. **Dynamic Harmonic Count**: `N(t) = floor(Nyquist / f0(t))` - prevents aliasing
+3. **Dirichlet Summation**: Fused Triton kernel for efficient harmonic generation
+4. **Amplitude Normalization**: `amp = P * sqrt(2/N)` - constant power across pitch
+5. **Noise Addition**: Voiced/unvoiced adaptive noise
+
+**Advantages:**
+- O(1) complexity (independent of harmonic count)
+- No aliasing artifacts
+- Consistent loudness across pitch range
+- Triton-optimized CUDA kernels
+</Expandable>
+
+### Unique Features
+
+<CodeGroup>
+```python Space-to-Depth Downsampling
+class pu_downsampler(nn.Module):
+    # Pixel unshuffle for dense harmonic signal
+    # Preserves all frequency information
+    # More efficient than strided convolution
+```
+
+```python SnakeBeta Fused
+# Custom Triton kernel for Snake activation
+# Fused forward and backward passes
+# 2-3x faster than standard implementation
+```
+
+```python PCHIP F0 Upsampling
+# Piecewise Cubic Hermite Interpolation
+# Prevents overshoot in F0 curves
+# Better than linear interpolation
+```
+</CodeGroup>
+
+### Example
+
+```python
+from rvc.lib.algorithm.generators import PCPH_GAN_Generator
+
+generator = PCPH_GAN_Generator(
+    initial_channel=192,
+    resblock_kernel_sizes=[3, 7, 11],
+    resblock_dilation_sizes=[[1,3,5], [1,3,5], [1,3,5]],
+    upsample_rates=[12, 10, 2, 2],
+    upsample_initial_channel=512,
+    upsample_kernel_sizes=[24, 20, 4, 4],
+    gin_channels=256,
+    sr=48000,
+    use_inplace=True,
+)
+
+audio = generator(latent, f0_curve, speaker_embedding)
+```
+
+---
+
+## Generator Comparison
+
+| Generator | F0 Required | Special Features | Best For |
+|-----------|------------|------------------|----------|
+| **HiFiGAN** | No | Baseline, fast | Non-pitch models |
+| **HiFiGAN-NSF** | Yes | Neural source filter | Standard pitch models |
+| **RefineGAN** | Yes | Formant preservation, AdaIN | High-quality singing |
+| **RingFormer** | Yes | Conformer, iSTFT, Snake | State-of-the-art quality |
+| **PCPH-GAN** | Yes | O(1) harmonics, Triton | Efficiency + quality |
+
+## Source References
+
+- `rvc/lib/algorithm/generators/hifigan.py`
+- `rvc/lib/algorithm/generators/hifigan_nsf.py`
+- `rvc/lib/algorithm/generators/refinegan.py`
+- `rvc/lib/algorithm/generators/ringformer.py`
+- `rvc/lib/algorithm/generators/pcph_gan.py`

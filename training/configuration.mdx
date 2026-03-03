@@ -1,0 +1,408 @@
+---
+title: Training Configuration
+description: Complete reference for all training configuration options
+---
+
+## Command Line Arguments
+
+Training is executed via `rvc/train/train.py` with 33 command-line arguments (parsed at lines 93-125):
+
+## Model Settings
+
+<ParamField path="model_name" type="string" required>
+  Name of the model being trained. Creates a directory in `logs/<model_name>/`.
+</ParamField>
+
+<ParamField path="sample_rate" type="integer" default="48000">
+  Target sample rate for training. Must match your pretrained models.
+  
+  **Supported rates:**
+  - 32000 Hz
+  - 40000 Hz
+  - 48000 Hz (recommended)
+  
+  <Note>
+    Should match your dataset's sample rate. Small deviations are tolerated.
+  </Note>
+</ParamField>
+
+<ParamField path="vocoder" type="string" default="HiFi-GAN">
+  Vocoder architecture for audio synthesis:
+  
+  - **HiFi-GAN**: Original RVC vocoder (HiFi-GAN + Hn-NSF)
+    - Compatible with all RVC clients
+  - **RefineGAN**: HiFi-GAN + Hn-NSF + ParallelResBlock + AdaIN
+    - Compatible with this fork or Applio only
+  - **RingFormer**: Conformer-based + Snake-Beta + RingAttention + Hn-NSF
+    - Requires RTX 30xx+ (Ampere microarchitecture minimum)
+    - This fork only
+  - **PCPH-GAN**: HiFi-GAN + PCPH prior + SnakeBeta & Silu
+    - This fork only (experimental)
+  
+  <Warning>
+    Each vocoder requires appropriate pretrained models for the selected sample rate.
+  </Warning>
+</ParamField>
+
+<ParamField path="architecture" type="string" default="RVC">
+  Model architecture selection:
+  
+  - **RVC**: Default/OG architecture - Compatible with all clients
+  - **Fork/Applio**: OG-Arch's discs + RefineGAN (experimental)
+  - **Fork**: Custom architectures exclusive to this fork
+</ParamField>
+
+<ParamField path="vits2_mode" type="boolean" default="false">
+  Enable VITS2 enhancements:
+  - Transformer-enhanced normalizing flow
+  - Speaker-conditioned text encoder
+  
+  <Warning>
+    Requires pretrained models trained with VITS2 mode enabled.
+  </Warning>
+</ParamField>
+
+## Training Hyperparameters
+
+<ParamField path="total_epoch_count" type="integer" default="500">
+  Total number of training epochs.
+  
+  Typical ranges:
+  - Small datasets: 300-800 epochs
+  - Large datasets: 200-500 epochs
+</ParamField>
+
+<ParamField path="batch_size" type="integer" default="auto">
+  Number of samples per training batch.
+  
+  **Larger batch size:**
+  - Smoother, more stable gradients
+  - Better for large, diverse datasets
+  - Can lead to early overtraining or flat graphs
+  - May worsen generalization
+  - Favors slower learning rate
+  
+  **Smaller batch size:**
+  - Noisier, less stable gradients
+  - Better for small, repetitive datasets
+  - Can lead to instability or noisy graphs
+  - May improve generalization
+  - Favors faster learning rate
+  
+  <Warning>
+    Too large batch sizes can lead to VRAM "OOM" (out of memory) errors.
+  </Warning>
+</ParamField>
+
+<ParamField path="epoch_save_frequency" type="integer" default="1">
+  Save model checkpoints every N epochs.
+  
+  Example: Setting to 5 saves every 5th epoch.
+</ParamField>
+
+<ParamField path="save_only_latest_net_models" type="boolean" default="true">
+  Save only the latest G and D models (deletes previous checkpoints).
+  
+  <Note>
+    Keep enabled for fine-tuning. Disable only for pretrain creation.
+  </Note>
+</ParamField>
+
+<ParamField path="save_weight_models" type="boolean" default="true">
+  Save small weight models (actual voice models for inference).
+  
+  <Warning>
+    Keep this enabled or no inference models will be generated.
+  </Warning>
+</ParamField>
+
+## Optimizer Selection
+
+<ParamField path="optimizer_choice" type="string" default="AdamW BF16">
+  Optimizer used for training (lines 415-461 in train.py):
+  
+  - **AdamW BF16**: Good and reliable (BF16 variant)
+    - Recommended default for Ampere+ GPUs
+  - **AdamW**: Standard AdamW optimizer
+    - Use if training in FP32-only or FP16
+  - **RAdam**: Rectified Adam
+    - Can help with early instability
+    - Likely slower convergence
+  - **AdamSPD**: Adam with Subspace Projection Descent
+    - Tailored for fine-tuning with weight decay
+  - **Ranger21**: AdamW + LookAhead + extras
+    - Most likely unstable
+  - **DiffGrad**: Optimizer with CNN in mind
+    - Good AdamW alternative for fine-tuning
+  - **Prodigy**: Self-tuning optimizer with adaptive LR
+    - Don't manually adjust learning rate
+  
+  Configuration (lines 356-378):
+  ```python
+  common_args_g = dict(
+      lr=custom_lr_g if use_custom_lr else config.train.learning_rate,
+      betas=(0.8, 0.99),
+      eps=1e-9,
+  )
+  ```
+</ParamField>
+
+<ParamField path="use_custom_lr" type="boolean" default="false">
+  Enable custom learning rates for generator and discriminator.
+</ParamField>
+
+<ParamField path="custom_lr_g" type="float" default="1e-4">
+  Custom learning rate for Generator.
+  
+  Accepts scientific notation (e.g., `1e-4`) or decimal (e.g., `0.0001`).
+</ParamField>
+
+<ParamField path="custom_lr_d" type="float" default="1e-4">
+  Custom learning rate for Discriminator.
+  
+  Accepts scientific notation (e.g., `1e-4`) or decimal (e.g., `0.0001`).
+</ParamField>
+
+## Loss Functions
+
+<ParamField path="adversarial_loss" type="string" default="lsgan">
+  Adversarial loss function (lines 1131-1180):
+  
+  - **lsgan**: Default least-squares GAN loss (safe default)
+  - **hinge**: Margin-based loss
+    - Provides stronger discriminator pressure early in training
+    - Unstable on small/noisy datasets
+    - Likely requires learning rate tweaking
+  - **tprls**: Relativistic regularizer on top of LSGAN
+    - Experimental
+    - May help with outlier-heavy or very noisy datasets
+</ParamField>
+
+<ParamField path="spectral_loss" type="string" default="L1 Mel Loss">
+  Spectral reconstruction loss (lines 1161-1168):
+  
+  - **L1 Mel Loss**: Standard L1 mel spectrogram loss (safe default)
+  - **Multi-Scale Mel Loss**: Multi-scale mel loss (results vary)
+  - **Multi-Res STFT Loss**: Multi-resolution STFT-based loss (experimental)
+  
+  Implementation:
+  ```python
+  if spectral_loss == "L1 Mel Loss":
+      fn_spectral_loss = torch.nn.L1Loss()
+  elif spectral_loss == "Multi-Scale Mel Loss":
+      fn_spectral_loss = MultiScaleMelSpectrogramLoss(sample_rate=sample_rate)
+  elif spectral_loss == "Multi-Res STFT Loss":
+      fn_spectral_loss = auraloss.freq.MultiResolutionSTFTLoss(...)
+  ```
+</ParamField>
+
+## Learning Rate Scheduling
+
+<ParamField path="lr_scheduler" type="string" default="exp decay step">
+  Learning rate scheduler (lines 603-628):
+  
+  - **exp decay step**: Exponential decay per step (recommended for fine-tuning)
+  - **exp decay epoch**: Exponential decay per epoch
+  - **cosine annealing epoch**: Cosine annealing schedule (optional alternative)
+  - **none**: No scheduler (for debugging)
+  
+  <Note>
+    For fine-tuning, **per-step** exponential decay is recommended.
+  </Note>
+</ParamField>
+
+<ParamField path="exp_decay_gamma" type="float" default="0.999875">
+  Gamma/decay factor for exponential LR scheduler.
+  
+  Available presets:
+  - 0.9999996 (very slow decay)
+  - 0.999875 (default)
+  - 0.999
+  - 0.9975
+  - 0.995 (fast decay)
+</ParamField>
+
+<ParamField path="use_warmup" type="boolean" default="false">
+  Enable linear learning rate warmup phase.
+  
+  Warmup gradually increases LR from 0 to target over N epochs.
+</ParamField>
+
+<ParamField path="warmup_duration" type="integer" default="5">
+  Duration of warmup phase in epochs.
+  
+  <Note>
+    For small datasets: 2-10 epochs. 
+    General rule: 5-10% of total epochs.
+  </Note>
+</ParamField>
+
+## Advanced Training Options
+
+<ParamField path="use_validation" type="boolean" default="false">
+  Enable hold-out validation during training.
+  
+  Splits dataset into 90% training / 10% validation.
+  
+  <Warning>
+    Requires a carefully handled dataset. See validation documentation.
+  </Warning>
+</ParamField>
+
+<ParamField path="use_kl_annealing" type="boolean" default="false">
+  Enable cyclic KL loss annealing (experimental).
+  
+  May help:
+  - Mitigate overfitting on smaller datasets
+  - Improve convergence
+  
+  Implementation (lines 1183-1187):
+  ```python
+  if use_kl_annealing:
+      annealing_cycle_steps = len(train_loader) * kl_annealing_cycle_duration
+      kl_beta = 0.5 * (1 - math.cos((global_step % annealing_cycle_steps) * (math.pi / annealing_cycle_steps)))
+  ```
+</ParamField>
+
+<ParamField path="kl_annealing_cycle_duration" type="integer" default="3">
+  Duration of each KL annealing cycle in epochs.
+  
+  Limited testing shows 3 epochs is optimal.
+</ParamField>
+
+<ParamField path="use_tstp" type="boolean" default="false">
+  Enable Two-Stage Training Protocol (experimental).
+  
+  When encoder KL loss reaches 0.1:
+  - Freezes: Encoders, Flow, Speaker embedding
+  - Speeds up LR decay by 50% (exponential decay only)
+  
+  May be useful for small datasets.
+</ParamField>
+
+<ParamField path="rolling_loss_steps" type="integer" default="50">
+  Interval (in steps) for rolling average loss logging.
+  
+  Logs rolling averages of losses and gradient norms every N steps.
+</ParamField>
+
+## Hardware Optimization
+
+<ParamField path="gpus" type="string" default="0">
+  GPU device IDs for training, separated by hyphens.
+  
+  Examples:
+  - `"0"`: Single GPU (GPU 0)
+  - `"0-1-2"`: Three GPUs (0, 1, 2)
+</ParamField>
+
+<ParamField path="use_checkpointing" type="boolean" default="auto">
+  Enable gradient checkpointing for memory-efficient training.
+  
+  Reduces VRAM usage in exchange for slower training speed.
+  
+  <Note>
+    Automatically enabled for GPUs with less than 6GB VRAM.
+  </Note>
+</ParamField>
+
+<ParamField path="use_tf32" type="boolean" default="false">
+  Use TF32 precision for matmul operations.
+  
+  Typically results in 30-100% faster training.
+  
+  <Warning>
+    Requires RTX 30xx+ (Ampere microarchitecture minimum).
+  </Warning>
+</ParamField>
+
+<ParamField path="use_benchmark" type="boolean" default="true">
+  Enable cuDNN benchmark mode for potential speedup.
+  
+  Finds optimal convolution algorithms for your hardware.
+</ParamField>
+
+<ParamField path="use_deterministic" type="boolean" default="false">
+  Enable cuDNN deterministic mode for reproducibility.
+  
+  <Warning>
+    May reduce performance.
+  </Warning>
+</ParamField>
+
+## Pretrained Models
+
+<ParamField path="pretrainG" type="string" required>
+  Path to pretrained Generator model.
+  
+  Set to empty string `""` or `"None"` to train from scratch (not recommended).
+</ParamField>
+
+<ParamField path="pretrainD" type="string" required>
+  Path to pretrained Discriminator model.
+  
+  Set to empty string `""` or `"None"` to train from scratch (not recommended).
+</ParamField>
+
+<ParamField path="cleanup" type="boolean" default="false">
+  Delete all previous weights and TensorBoard logs before training.
+  
+  <Warning>
+    Enable only when starting a new model from scratch or restarting training.
+  </Warning>
+</ParamField>
+
+## Example Configuration
+
+Typical fine-tuning configuration:
+
+```bash
+python rvc/train/train.py \
+  "my_voice_model" \
+  10 \
+  500 \
+  "rvc/models/pretraineds/G_48k.pth" \
+  "rvc/models/pretraineds/D_48k.pth" \
+  "0" \
+  8 \
+  48000 \
+  True \
+  True \
+  False \
+  5 \
+  False \
+  "HiFi-GAN" \
+  "RVC" \
+  "AdamW" \
+  "lsgan" \
+  False \
+  False \
+  True \
+  False \
+  "L1 Mel Loss" \
+  "exp decay step" \
+  0.999875 \
+  False \
+  False \
+  3 \
+  False \
+  50 \
+  False \
+  False \
+  1e-4 \
+  1e-4
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Optimizers" icon="gauge-high" href="/training/optimizers">
+    Learn about available optimizers
+  </Card>
+  <Card title="Validation" icon="check-circle" href="/training/validation">
+    Understand validation metrics
+  </Card>
+  <Card title="Monitoring" icon="chart-line" href="/training/monitoring">
+    Track training with TensorBoard
+  </Card>
+</CardGroup>

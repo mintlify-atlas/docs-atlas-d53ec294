@@ -1,0 +1,369 @@
+---
+title: Model blending
+description: Merge two trained models with weighted interpolation
+---
+
+Model blending allows you to merge two trained RVC models by interpolating their weights. This can create hybrid models that combine characteristics from both source models.
+
+## How model blending works
+
+Model blending performs weighted linear interpolation between two model checkpoints:
+
+```python
+blended_weight = alpha * model1_weight + (1 - alpha) * model2_weight
+```
+
+Where `alpha` is the blending ratio (0.0 to 1.0).
+
+## The model_blender function
+
+From `rvc/train/process/model_blender.py:16`:
+
+```python
+def model_blender(name, path1, path2, ratio):
+    """
+    Blend two RVC models with weighted interpolation.
+    
+    Args:
+        name: Output model name
+        path1: Path to first model (.pth file)
+        path2: Path to second model (.pth file)
+        ratio: Blending ratio (0.0-1.0, weight for first model)
+    
+    Returns:
+        (message, output_path) tuple
+    """
+```
+
+### Compatibility checks
+
+The blender performs several validation checks:
+
+```python
+# 1. Sample rate compatibility
+if ckpt1["sr"] != ckpt2["sr"]:
+    return "The sample rates of the two models are not the same.", None
+
+# 2. Architecture compatibility
+if sorted(list(ckpt1.keys())) != sorted(list(ckpt2.keys())):
+    return "Fail to merge the models. The model architectures are not the same.", None
+```
+
+<Warning>
+Both models must have:
+- Identical sample rates
+- Identical architectures (same vocoder)
+- Same model version
+</Warning>
+
+### Weight interpolation
+
+From `rvc/train/process/model_blender.py:66`:
+
+```python
+for key in ckpt1.keys():
+    if key == "emb_g.weight" and ckpt1[key].shape != ckpt2[key].shape:
+        # Handle different speaker counts
+        min_shape0 = min(ckpt1[key].shape[0], ckpt2[key].shape[0])
+        opt["weight"][key] = (
+            ratio * (ckpt1[key][:min_shape0].float())
+            + (1 - ratio) * (ckpt2[key][:min_shape0].float())
+        ).half()
+    else:
+        # Standard weight blending
+        opt["weight"][key] = (
+            ratio * (ckpt1[key].float())
+            + (1 - ratio) * (ckpt2[key].float())
+        ).half()
+```
+
+#### Special handling for speaker embeddings
+
+If the two models have different numbers of speakers, blending uses the minimum speaker count:
+
+```python
+min_shape0 = min(ckpt1[key].shape[0], ckpt2[key].shape[0])
+```
+
+This allows blending multi-speaker models with single-speaker models.
+
+## Using model blending
+
+### From the web UI
+
+<Steps>
+  <Step title="Navigate to Utilities tab">
+    Open the Gradio interface and select the **Utilities** tab.
+  </Step>
+
+  <Step title="Select Model Blender">
+    Find the **Model Blender** section in the utilities panel.
+  </Step>
+
+  <Step title="Choose source models">
+    Select two trained models from the dropdowns:
+    - **Model 1**: First source model
+    - **Model 2**: Second source model
+  </Step>
+
+  <Step title="Set blending ratio">
+    Adjust the **Ratio** slider (0.0 to 1.0):
+    - `0.0`: 100% Model 2
+    - `0.5`: 50/50 blend
+    - `1.0`: 100% Model 1
+  </Step>
+
+  <Step title="Name the output model">
+    Enter a name for the blended model.
+  </Step>
+
+  <Step title="Blend models">
+    Click **Blend Models** to create the hybrid checkpoint.
+
+    Output is saved to `logs/{name}.pth`
+  </Step>
+</Steps>
+
+### From Python API
+
+From `core.py`:
+
+```python
+from rvc.train.process.model_blender import model_blender
+
+message, output_path = model_blender(
+    name="hybrid_model",
+    path1="logs/speaker_a/speaker_a.pth",
+    path2="logs/speaker_b/speaker_b.pth",
+    ratio=0.6  # 60% speaker_a, 40% speaker_b
+)
+
+if output_path:
+    print(f"Blended model saved to: {output_path}")
+else:
+    print(f"Error: {message}")
+```
+
+### From command line
+
+Use the standalone GUI:
+
+```bash
+python EXTRAS/model_blender_gui.py
+```
+
+This launches a Tkinter interface for model blending without the full Gradio UI.
+
+## Blending strategies
+
+### Equal blend (0.5 ratio)
+
+Creates a balanced hybrid:
+
+```python
+model_blender(
+    name="speaker_a_b_equal",
+    path1="logs/speaker_a.pth",
+    path2="logs/speaker_b.pth",
+    ratio=0.5
+)
+```
+
+**Use when:**
+- You want characteristics from both speakers equally
+- Creating a "morphed" voice
+- Averaging multiple training runs
+
+### Weighted blend (0.3-0.7 ratio)
+
+Biases toward one speaker while retaining some characteristics of the other:
+
+```python
+model_blender(
+    name="speaker_a_slight_b",
+    path1="logs/speaker_a.pth",
+    path2="logs/speaker_b.pth",
+    ratio=0.7  # 70% A, 30% B
+)
+```
+
+**Use when:**
+- Preserving primary speaker identity
+- Adding subtle vocal characteristics
+- Fine-tuning timbre
+
+### Checkpoint averaging (0.5 ratio, same model)
+
+Average checkpoints from the same training run:
+
+```python
+model_blender(
+    name="speaker_a_averaged",
+    path1="logs/speaker_a/G_100000.pth",
+    path2="logs/speaker_a/G_150000.pth",
+    ratio=0.5
+)
+```
+
+**Benefits:**
+- Reduces overfitting
+- Smoother model behavior
+- Often improves generalization
+
+## Output structure
+
+Blended model includes all metadata from the first model:
+
+```python
+opt["config"] = cfg         # Model configuration
+opt["sr"] = cfg_sr         # Sample rate
+opt["f0"] = cfg_f0         # F0 usage flag
+opt["version"] = cfg_version  # Model version
+opt["info"] = message      # Blend info message
+opt["vocoder"] = vocoder   # Vocoder type
+```
+
+From `rvc/train/process/model_blender.py:84`.
+
+## Common use cases
+
+### Hybrid voice creation
+
+Blend two different speakers to create a unique voice:
+
+```python
+# Create hybrid of male and female voice
+model_blender(
+    name="hybrid_voice",
+    path1="logs/male_speaker.pth",
+    path2="logs/female_speaker.pth",
+    ratio=0.5
+)
+```
+
+### Training run ensemble
+
+Average multiple checkpoints from the same speaker:
+
+```python
+# Ensemble checkpoints at different training steps
+for i in range(5):
+    step1 = 50000 + i * 10000
+    step2 = step1 + 10000
+    model_blender(
+        name=f"speaker_a_ensemble_{i}",
+        path1=f"logs/speaker_a/G_{step1}.pth",
+        path2=f"logs/speaker_a/G_{step2}.pth",
+        ratio=0.5
+    )
+```
+
+### Fine-tuning adjustment
+
+Blend a base model with a fine-tuned version:
+
+```python
+# Subtle fine-tuning
+model_blender(
+    name="speaker_a_subtle_finetuned",
+    path1="logs/speaker_a_base.pth",  # Base model
+    path2="logs/speaker_a_finetuned.pth",  # Overfitted fine-tune
+    ratio=0.8  # Mostly base, slight fine-tuning
+)
+```
+
+## Limitations
+
+<Warning>
+**Model blending cannot:**
+
+- Blend models with different sample rates
+- Blend models with different vocoders (HiFi-GAN vs RefineGAN)
+- Blend models with different architectures (v1 vs v2)
+- Create new pitch ranges beyond the source models
+- Magically fix poor quality source models
+</Warning>
+
+### What blending doesn't do
+
+- **Doesn't improve quality**: Blending averages quality, it doesn't enhance it
+- **Doesn't add training data**: The blended model only knows what both source models knew
+- **Doesn't change pitch range**: Blending preserves the pitch limitations of source models
+
+## Best practices
+
+<Tip>
+**Recommended blending workflow:**
+
+1. Ensure both models are fully trained and converged
+2. Verify both models work well independently
+3. Start with 0.5 ratio to test compatibility
+4. Try multiple ratios (0.3, 0.5, 0.7) and compare results
+5. Test blended model on validation audio
+6. Keep source models for future re-blending
+</Tip>
+
+### Quality guidelines
+
+- Both source models should have similar quality levels
+- Use models from the same training setup (same preprocessing)
+- Blend models at similar training steps (e.g., both at 100k steps)
+- Avoid blending undertrained and overtrained models
+
+## Troubleshooting
+
+### "Sample rates are not the same"
+
+**Cause:** Models were trained at different sample rates (e.g., 40kHz vs 48kHz)
+
+**Solution:** Models must have identical sample rates. Retrain one model to match.
+
+### "Model architectures are not the same"
+
+**Cause:** Different vocoders or model versions
+
+**Solution:** Both models must use the same vocoder (HiFi-GAN, RefineGAN, etc.) and architecture version.
+
+### Blended model sounds worse
+
+**Cause:** Source models may be incompatible or of different quality
+
+**Solution:**
+- Try different blending ratios
+- Ensure both source models work well independently
+- Verify models were trained on compatible datasets
+
+### Speaker identity lost
+
+**Cause:** 0.5 ratio may average out distinctive features
+
+**Solution:** Use a weighted blend (0.7-0.8) to preserve primary speaker identity.
+
+## Advanced: Multi-model blending
+
+Blend more than two models by chaining blends:
+
+```python
+# Blend model A and B
+model_blender("ab_blend", "model_a.pth", "model_b.pth", 0.5)
+
+# Blend AB with model C
+model_blender("abc_blend", "logs/ab_blend.pth", "model_c.pth", 0.66)
+
+# Result: 33% A, 33% B, 33% C
+```
+
+<Info>
+Chaining blends allows creating ensembles of 3+ models, but each blend step accumulates interpolation errors.
+</Info>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Model Information" icon="info-circle" href="/utilities/model-tools">
+    Inspect model metadata and architecture
+  </Card>
+  <Card title="Training Overview" icon="graduation-cap" href="/training/overview">
+    Learn how to train models for blending
+  </Card>
+</CardGroup>

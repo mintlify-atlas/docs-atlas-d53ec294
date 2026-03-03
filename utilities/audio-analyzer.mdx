@@ -1,0 +1,185 @@
+---
+title: Audio Analyzer
+description: Analyze audio files to extract spectral features, waveform data, and acoustic metrics
+icon: waveform-lines
+---
+
+The Audio Analyzer utility provides comprehensive acoustic analysis of audio files, generating visual plots and detailed metrics about the audio signal.
+
+## Overview
+
+The analyzer extracts spectral features using librosa and generates visualizations including spectrograms, waveforms, and spectral feature plots. This tool is useful for understanding audio characteristics before voice conversion.
+
+## Features
+
+The analyzer calculates and visualizes:
+
+- **Spectrogram**: Time-frequency representation showing how frequencies evolve over time
+- **Waveform**: Amplitude visualization of the audio signal
+- **Spectral Centroid**: Center of mass of the spectrum (perceived brightness)
+- **Spectral Bandwidth**: Width of the spectrum (perceived timbre)
+- **Spectral Rolloff**: Frequency below which 85% of energy is contained
+
+## Using the Audio Analyzer
+
+<Steps>
+  <Step title="Access the Analyzer">
+    Navigate to the Utilities tab in the web interface and select the Audio Analyzer section.
+  </Step>
+  
+  <Step title="Upload Audio File">
+    Upload the audio file you want to analyze. Supported formats include WAV, MP3, FLAC, and other formats supported by librosa.
+    
+    ```python
+    # The analyzer loads audio using librosa
+    y, sr = librosa.load(audio_file)
+    ```
+  </Step>
+  
+  <Step title="Generate Analysis">
+    Click "Get information about the audio" to process the file. The analyzer will:
+    - Extract spectral features using STFT (Short-Time Fourier Transform)
+    - Calculate duration, sample rate, and channel information
+    - Generate a comprehensive visualization plot
+  </Step>
+  
+  <Step title="Review Results">
+    The output includes:
+    - Text information panel with audio specifications
+    - Visual plot saved to `logs/audio_analysis.png`
+  </Step>
+</Steps>
+
+## Implementation Details
+
+The analysis is performed by `rvc/lib/tools/analyzer.py:53` using the `analyze_audio` function:
+
+<CodeGroup>
+```python Core Analysis Function
+def analyze_audio(audio_file, save_plot_path="logs/audio_analysis.png"):
+    # Load audio file
+    y, sr = librosa.load(audio_file)
+    
+    # Calculate spectral features
+    stft = np.abs(librosa.stft(y))
+    duration = librosa.get_duration(y=y, sr=sr)
+    cent = librosa.feature.spectral_centroid(S=stft, sr=sr)[0]
+    bw = librosa.feature.spectral_bandwidth(S=stft, sr=sr)[0]
+    rolloff = librosa.feature.spectral_rolloff(S=stft, sr=sr)[0]
+    
+    # Generate visualization with 3 subplots
+    # 1. Spectrogram (time-frequency representation)
+    # 2. Waveform (amplitude over time)
+    # 3. Spectral features (centroid, bandwidth, rolloff)
+    
+    return audio_info, save_plot_path
+```
+
+```python Feature Calculation
+def calculate_features(y, sr):
+    """Extract spectral features from audio signal"""
+    stft = np.abs(librosa.stft(y))
+    duration = librosa.get_duration(y=y, sr=sr)
+    cent = librosa.feature.spectral_centroid(S=stft, sr=sr)[0]
+    bw = librosa.feature.spectral_bandwidth(S=stft, sr=sr)[0]
+    rolloff = librosa.feature.spectral_rolloff(S=stft, sr=sr)[0]
+    return stft, duration, cent, bw, rolloff
+```
+</CodeGroup>
+
+## Output Format
+
+The analyzer returns two outputs:
+
+### 1. Text Information
+
+```
+Sample Rate: 44100
+Duration: 3.45 seconds
+Number of Samples: 152145
+Bits per Sample: 44100
+Channels: Mono (1)
+```
+
+### 2. Visual Plot
+
+A three-panel visualization saved to `logs/audio_analysis.png` (300 DPI):
+
+- **Top Panel**: Spectrogram in dB scale with inferno colormap
+- **Middle Panel**: Waveform showing amplitude variations
+- **Bottom Panel**: Spectral features plotted over time
+  - Blue: Spectral Centroid (kHz)
+  - Green: Spectral Bandwidth (kHz)
+  - Red: Spectral Rolloff (kHz)
+
+<Note>
+The spectrogram uses a logarithmic frequency scale (kHz) and decibel amplitude scale for better visualization of perceptually relevant features.
+</Note>
+
+## Visualization Customization
+
+The analyzer generates plots with the following characteristics:
+
+- **Figure Size**: 12x10 inches
+- **Resolution**: 300 DPI
+- **Colormap**: Inferno (for spectrogram)
+- **Format**: PNG with tight bounding box
+
+From `rvc/lib/tools/analyzer.py:20`:
+
+```python
+def plot_spectrogram(y, sr, stft, duration, cmap="inferno"):
+    plt.imshow(
+        librosa.amplitude_to_db(stft, ref=np.max),
+        origin="lower",
+        extent=[0, duration, 0, sr / 1000],
+        aspect="auto",
+        cmap=cmap,
+    )
+    plt.colorbar(format="%+2.0f dB")
+```
+
+## Use Cases
+
+<CardGroup cols={2}>
+  <Card title="Pre-Conversion Analysis" icon="microscope">
+    Analyze source audio quality before voice conversion to identify potential issues with frequency content or noise.
+  </Card>
+  
+  <Card title="Quality Comparison" icon="code-compare">
+    Compare spectral characteristics between original and converted audio to evaluate conversion quality.
+  </Card>
+  
+  <Card title="Dataset Validation" icon="database">
+    Verify audio quality and characteristics across training datasets to ensure consistency.
+  </Card>
+  
+  <Card title="Troubleshooting" icon="bug">
+    Diagnose audio issues by examining spectral features and identifying anomalies in the frequency domain.
+  </Card>
+</CardGroup>
+
+## API Reference
+
+The analyzer can be called programmatically from `core.py:751`:
+
+```python
+from core import run_audio_analyzer_script
+
+audio_info, plot_path = run_audio_analyzer_script(
+    input_path="path/to/audio.wav",
+    save_plot_path="logs/audio_analysis.png"
+)
+print(audio_info)
+```
+
+## Technical Notes
+
+- The analyzer uses **librosa** for audio processing and feature extraction
+- STFT is computed with default librosa parameters (2048 samples, 512 hop length)
+- Duration is calculated for both short clips (displayed in seconds) and long files (displayed in minutes)
+- Mono audio is detected by checking `y.ndim == 1`
+
+<Warning>
+For stereo audio files, librosa automatically converts to mono by averaging channels. The output will always show "Mono (1)" regardless of the original channel count.
+</Warning>

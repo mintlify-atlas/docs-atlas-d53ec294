@@ -1,0 +1,560 @@
+---
+title: Vocoders
+description: Neural vocoder architectures and compatibility requirements
+---
+
+RVC supports multiple neural vocoder architectures for synthesizing high-quality audio from latent representations. Each vocoder offers different tradeoffs between quality, speed, and memory usage.
+
+## Available vocoders
+
+RVC includes four vocoder implementations in `rvc/lib/algorithm/generators/`:
+
+<CardGroup cols={2}>
+  <Card title="HiFi-GAN" icon="gauge-high">
+    Fast, lightweight vocoder with optional NSF (Neural Source Filter) mode
+  </Card>
+  <Card title="RefineGAN" icon="wand-magic-sparkles">
+    High-quality vocoder with multi-scale refinement and harmonic modeling
+  </Card>
+  <Card title="RingFormer" icon="ring">
+    SOTA quality using Conformer blocks and ISTFT-based synthesis
+  </Card>
+  <Card title="PCPH-GAN" icon="microchip-ai">
+    Efficient vocoder using Pseudo-Constant-Power Harmonics with fused kernels
+  </Card>
+</CardGroup>
+
+## HiFi-GAN
+
+### Overview
+
+HiFi-GAN (High-Fidelity Generative Adversarial Network) is the default vocoder. RVC implements two variants:
+
+- **HiFi-GAN (Standard)**: `generators/hifigan.py` - Pitch-free synthesis
+- **HiFi-GAN NSF**: `generators/hifigan_nsf.py` - Neural Source Filter with harmonic generation
+
+### Architecture
+
+HiFi-GAN uses transposed convolutions for upsampling and multi-receptive field residual blocks:
+
+```python
+class HiFiGANGenerator(torch.nn.Module):
+    def __init__(self, initial_channel, resblock_kernel_sizes,
+                 resblock_dilation_sizes, upsample_rates,
+                 upsample_initial_channel, upsample_kernel_sizes,
+                 gin_channels=0):
+        # Initial projection: inter_channels → upsample_initial_channel
+        self.conv_pre = Conv1d(initial_channel, upsample_initial_channel, 7, 1, padding=3)
+        
+        # Upsampling layers (e.g., [8, 8, 2, 2] for 256x upsampling)
+        self.ups = ModuleList([...])
+        
+        # Multi-scale residual blocks
+        self.resblocks = ModuleList([ResBlock(ch, k, d) for k, d in ...])
+        
+        # Output projection
+        self.conv_post = Conv1d(final_ch, 1, 7, 1, padding=3)
+```
+
+### HiFi-GAN NSF (Neural Source Filter)
+
+The NSF variant adds harmonic source generation for pitch-guided synthesis:
+
+```python
+class HiFiGANNSFGenerator(torch.nn.Module):
+    def __init__(self, ..., sr, checkpointing=False):
+        # Harmonic source generator
+        self.m_source = SourceModuleHnNSF(sample_rate=sr, harmonic_num=0)
+        self.f0_upsamp = Upsample(scale_factor=math.prod(upsample_rates))
+        
+        # Noise convolutions inject F0-conditioned harmonics
+        self.noise_convs = ModuleList([...])
+    
+    def forward(self, x, f0, g=None):
+        # Generate harmonic source from F0
+        har_source, _, _ = self.m_source(f0, self.upp)
+        har_source = har_source.transpose(1, 2)
+        
+        # Inject harmonics at each upsampling stage
+        for i, (ups, noise_convs) in enumerate(zip(self.ups, self.noise_convs)):
+            x = ups(x)
+            x = x + noise_convs(har_source)  # Add harmonic excitation
+            xs = sum([resblock(x) for resblock in self.resblocks[...]])
+            x = xs / self.num_kernels
+```
+
+**Key features:**
+- **Sine wave generation**: Creates harmonic + noise excitation from F0 curves
+- **Multi-stage injection**: Harmonics added after each upsampling layer
+- **Voiced/unvoiced discrimination**: Adaptive noise levels based on F0 threshold
+
+<Tabs>
+  <Tab title="Supported sample rates">
+    - 32000 Hz
+    - 40000 Hz
+    - 48000 Hz
+    
+    All standard RVC training sample rates are supported.
+  </Tab>
+  <Tab title="Pitch requirements">
+    - **Standard HiFi-GAN**: Works with `use_f0=False` (pitch-free)
+    - **HiFi-GAN NSF**: Requires `use_f0=True` (pitch-guided)
+  </Tab>
+  <Tab title="Memory usage">
+    - **VRAM**: ~300-500 MB during inference
+    - **Parameters**: ~10-15M depending on configuration
+    - **Checkpointing**: Reduces VRAM by ~40% with minimal speed impact
+  </Tab>
+</Tabs>
+
+## RefineGAN
+
+### Overview
+
+RefineGAN combines mel-spectrogram refinement with F0-driven harmonic synthesis. Located in `generators/refinegan.py`, it achieves high quality through multi-scale processing.
+
+### Architecture
+
+```python
+class RefineGANGenerator(nn.Module):
+    def __init__(self, sample_rate=44100, downsample_rates=(2, 2, 8, 8),
+                 upsample_rates=(8, 8, 2, 2), num_mels=128,
+                 start_channels=16, gin_channels=256, checkpointing=False):
+        # F0 sine generator
+        self.m_source = SineGenerator(sample_rate)
+        
+        # F0 downsampling blocks (for multi-scale injection)
+        self.downsample_blocks = ModuleList([...])
+        
+        # Mel-spectrogram processor
+        self.mel_conv = Conv1d(num_mels, channels // 2, 7, 1, padding=3)
+        
+        # Upsampling with parallel residual blocks
+        self.upsample_blocks = ModuleList([Upsample(...)])
+        self.upsample_conv_blocks = ModuleList([ParallelResBlock(...)])
+```
+
+### Unique features
+
+**Multi-scale harmonic injection:**
+
+```python
+def forward(self, mel, f0, g=None):
+    # Upsample F0 to full resolution
+    f0 = F.interpolate(f0.unsqueeze(1), size=f0_size * self.upp, mode="linear")
+    
+    # Generate harmonic source
+    har_source = self.m_source(f0.transpose(1, 2)).transpose(1, 2)
+    x = self.pre_conv(har_source)
+    
+    # Downsample harmonics for each upsampling stage
+    downs = []
+    for block, (old_size, new_size) in zip(self.downsample_blocks, self.df0):
+        x = F.leaky_relu(x, self.leaky_relu_slope)
+        downs.append(x)
+        # Anti-aliasing resampling
+        x = torchaudio.functional.resample(
+            x.contiguous(), orig_freq=int(f0_size * old_size),
+            new_freq=int(f0_size * new_size),
+            lowpass_filter_width=64, rolloff=0.9475937167399596,
+            resampling_method="sinc_interp_kaiser", beta=14.769656459379492
+        )
+        x = block(x)
+```
+
+**Parallel residual blocks:**
+
+RefineGAN uses `ParallelResBlock` with multiple kernel sizes processed in parallel:
+
+```python
+class ParallelResBlock(nn.Module):
+    def __init__(self, in_channels, out_channels,
+                 kernel_sizes=(3, 7, 11), dilation=(1, 3, 5)):
+        self.blocks = ModuleList([
+            Sequential(AdaIN(out_channels),
+                      ResBlock(out_channels, k, dilation),
+                      AdaIN(out_channels))
+            for k in kernel_sizes
+        ])
+    
+    def forward(self, x):
+        return torch.stack([block(x) for block in self.blocks], dim=0).mean(dim=0)
+```
+
+<Info>
+**AdaIN** (Adaptive Instance Normalization) adds learnable Gaussian noise for regularization:
+```python
+gaussian = torch.randn_like(x) * self.weight[None, :, None]
+return LeakyReLU(x + gaussian)
+```
+</Info>
+
+<Warning>
+**Pitch requirement**: RefineGAN **only works** with `use_f0=True`. Training will fail if initialized without pitch guidance.
+</Warning>
+
+### Sample rate support
+
+- **32000 Hz**: Supported
+- **40000 Hz**: Supported
+- **48000 Hz**: Supported
+
+RefineGAN adapts to different sample rates through the `sample_rate` constructor parameter.
+
+## RingFormer
+
+### Overview
+
+RingFormer represents state-of-the-art quality using Conformer blocks and ISTFT-based synthesis. Two versions are available:
+
+- **RingFormer_v1**: Original implementation
+- **RingFormer_v2**: Optimized variant with improved stability
+
+Located in `generators/ringformer.py`, it produces STFT magnitude and phase predictions.
+
+### Architecture
+
+```python
+class RingFormerGenerator(nn.Module):
+    def __init__(self, initial_channel, resblock_kernel_sizes,
+                 resblock_dilation_sizes, upsample_rates,
+                 upsample_initial_channel, upsample_kernel_sizes,
+                 gen_istft_n_fft, gen_istft_hop_size,
+                 gin_channels, sr, harmonic_num=8, checkpointing=False):
+        # F0 upsampling and source generation
+        f0_upsample_factor = math.prod(upsample_rates) * gen_istft_hop_size
+        self.f0_upsampler = Upsample(scale_factor=f0_upsample_factor)
+        self.m_source = SourceModuleHnNSF(sample_rate=sr, harmonic_num=harmonic_num,
+                                         f0_upsample_factor=f0_upsample_factor)
+        
+        # Conformer blocks for sequential modeling
+        self.conformers = ModuleList([Conformer(dim=ch, depth=2, dim_head=64,
+                                                heads=8, ff_mult=4, ...) for ...])
+        
+        # STFT transformation
+        self.stft = TorchSTFT(device="cuda", filter_length=gen_istft_n_fft,
+                              hop_length=gen_istft_hop_size,
+                              win_length=gen_istft_n_fft)
+```
+
+### ISTFT-based synthesis
+
+RingFormer outputs STFT parameters instead of time-domain waveforms:
+
+```python
+def forward(self, x, f0, g=None):
+    # Upsample F0 and generate harmonic source
+    f0 = self.f0_upsampler(f0[:, None]).transpose(1, 2)
+    har_source = self.m_source(f0).squeeze(-1)
+    
+    # Transform harmonic source to STFT domain
+    har_spec, har_phase = self.stft.transform(har_source)
+    har = torch.cat([har_spec, har_phase], dim=1)
+    
+    # Process through upsampling + Conformer blocks
+    for i in range(self.num_upsamples):
+        # Snake activation
+        x = x + (1 / self.alphas[i]) * (torch.sin(self.alphas[i] * x) ** 2)
+        
+        # Conformer for temporal modeling
+        x = einops.rearrange(x, 'b f t -> b t f')
+        x = self.conformers[i](x)
+        x = einops.rearrange(x, 'b t f -> b f t')
+        
+        # Upsample and inject harmonics
+        x_source = self.noise_convs[i](har)
+        x_source = self.noise_res[i](x_source)
+        x = self.ups[i](x) + x_source
+        
+        # Residual blocks
+        xs = sum([self.resblocks[i * self.num_kernels + j](x)
+                  for j in range(self.num_kernels)])
+        x = xs / self.num_kernels
+    
+    # Generate STFT parameters
+    x = self.conv_post(x)
+    spec = torch.exp(x[:, :self.post_n_fft // 2 + 1, :])
+    phase = torch.sin(x[:, self.post_n_fft // 2 + 1:, :])
+    
+    # Inverse STFT to waveform
+    out = self.stft.inverse(spec, phase)
+    return out, spec, phase
+```
+
+### Conformer blocks
+
+RingFormer uses Conformer architecture from `rvc/lib/algorithm/conformer/conformer.py`:
+
+- **Multi-head self-attention**: Global context modeling
+- **Convolution module**: Local feature extraction with depthwise separable convs
+- **Feed-forward networks**: Position-wise transformations
+- **Sandwich structure**: FFN → Attention → Conv → FFN
+
+<Tabs>
+  <Tab title="ISTFT parameters">
+    **Sample rate-specific settings:**
+    
+    | Sample Rate | n_fft | hop_size |
+    |-------------|-------|----------|
+    | 24000 Hz    | 60    | 15       |
+    | 32000 Hz    | 80    | 20       |
+    | 40000 Hz    | 100   | 25       |
+    | 48000 Hz    | 120   | 30       |
+    
+    These parameters are set via `gen_istft_n_fft` and `gen_istft_hop_size` in the Synthesizer config.
+  </Tab>
+  <Tab title="Activation functions">
+    RingFormer supports multiple activation types in residual blocks:
+    
+    - **ResBlock**: Standard LeakyReLU
+    - **ResBlock_Snake_Fused**: Snake activation with Triton-fused kernels
+    - **ResBlock_SnakeBeta**: Learnable alpha and beta parameters
+    
+    Default is `ResBlock_SnakeBeta` for best quality.
+  </Tab>
+</Tabs>
+
+<Warning>
+**Pitch requirement**: RingFormer **requires** `use_f0=True`. Cannot be used with pitch-free models.
+</Warning>
+
+## PCPH-GAN
+
+### Overview
+
+PCPH-GAN (Pseudo-Constant-Power Harmonic GAN) is an efficient vocoder using advanced harmonic generation with Triton-fused kernels. Located in `generators/pcph_gan.py`, it balances quality and speed.
+
+### Architecture
+
+```python
+class PCPH_GAN_Generator(nn.Module):
+    def __init__(self, initial_channel, resblock_kernel_sizes,
+                 resblock_dilation_sizes, upsample_rates,
+                 upsample_initial_channel, upsample_kernel_sizes,
+                 gin_channels, sr, checkpointing=False, use_inplace=True):
+        total_ups_factor = math.prod(upsample_rates)
+        
+        # PCPH harmonic source generator
+        self.m_source = SourceModulePCPH(
+            sample_rate=sr, hop_length=total_ups_factor,
+            random_init_phase=True, power_factor=0.1,
+            add_noise_std=0.003, use_pchip=True
+        )
+        
+        # Upsampling layers
+        self.ups = ModuleList([create_ups_convtranspose1d_layer(...)])
+        
+        # Residual blocks with SnakeBeta activation
+        self.resblocks = ModuleList([ResBlock(ch, k, d) for ...])
+        
+        # Harmonic downsampling (space-to-depth)
+        self.har_convs = ModuleList([pu_downsampler(out_channels=ch, ...)])
+```
+
+### PCPH harmonic generation
+
+PCPH-GAN uses a novel O(1) harmonic generator with fused Dirichlet kernels:
+
+```python
+def pcph_generator_v2(f0, hop_length, sample_rate,
+                       random_init_phase=True, power_factor=0.1,
+                       max_frequency=None, epsilon=1e-6,
+                       pchip_upsampler=True, use_modulo=True):
+    # Upsample F0 using PCHIP (Piecewise Cubic Hermite Interpolation)
+    if pchip_upsampler:
+        pchip_f0_upsampler = PchipF0UpsamplerTorch(scale_factor=hop_length)
+        f0_upsampled = pchip_f0_upsampler(f0)
+    else:
+        f0_upsampled = F.interpolate(f0, scale_factor=hop_length, mode='linear')
+    
+    # Calculate phase
+    phase_increment = f0_upsampled / sample_rate
+    if random_init_phase:
+        phase_increment[:, :, :1] += torch.rand((batch, 1, 1), device=device)
+    phase = torch.cumsum(phase_increment.double(), dim=2) * 2.0 * torch.pi
+    
+    # Dynamic harmonic count (Nyquist limit)
+    nyquist = sample_rate / 2.0
+    limit_freq = max_frequency if max_frequency is not None else nyquist
+    safe_f0 = torch.clamp(f0_upsampled, min=1e-5)
+    N = torch.floor(limit_freq / safe_f0)
+    
+    # Fused Triton kernel for Dirichlet summation
+    harmonics = FusedDirichlet.apply(phase, N, epsilon)
+    
+    # Amplitude normalization (Pseudo-Constant-Power)
+    amp_scale = power_factor * torch.sqrt(2.0 / torch.clamp(N, min=1.0))
+    voiced_mask = (f0_upsampled > 1.0).float()
+    pcph_harmonic_signal = harmonics * amp_scale * voiced_mask
+    
+    return pcph_harmonic_signal, voiced_mask
+```
+
+### Space-to-depth downsampling
+
+PCPH-GAN uses pixel-unshuffle-style downsampling for harmonic injection:
+
+```python
+class pu_downsampler(nn.Module):
+    def __init__(self, out_channels, downsample_factor):
+        self.factor = downsample_factor
+        self.mixer = Conv1d(downsample_factor, out_channels, 3, padding=1, bias=False)
+    
+    def forward(self, x):
+        b, c, t = x.size()
+        x = x.view(b, c, t // self.factor, self.factor)
+        x = x.permute(0, 3, 2, 1).reshape(b, self.factor, t // self.factor)
+        return self.mixer(x)
+```
+
+<Info>
+**PCHIP F0 upsampling**: Piecewise Cubic Hermite Interpolation preserves monotonicity and prevents overshooting, resulting in smoother pitch curves than linear interpolation.
+</Info>
+
+### Fused kernels
+
+PCPH-GAN leverages Triton-fused implementations for performance:
+
+- **FusedDirichlet** (`pcph_gan_modules/pcph_dirichlet_fused.py`): GPU-accelerated Dirichlet kernel summation
+- **SnakeBetaFused** (`pcph_gan_modules/snake_beta_fused_triton.py`): Fused Snake activation with learnable parameters
+
+These optimizations reduce memory bandwidth and improve training speed by 20-30%.
+
+<Tabs>
+  <Tab title="Sample rates">
+    - 32000 Hz
+    - 40000 Hz
+    - 48000 Hz
+    
+    PCPH-GAN adapts via the `sr` parameter.
+  </Tab>
+  <Tab title="Pitch requirements">
+    **Flexible**: Works with both `use_f0=True` and `use_f0=False`
+    
+    When `use_f0=False`, PCPH-GAN can still utilize pitch information if available, but doesn't require it during training.
+  </Tab>
+  <Tab title="Performance">
+    - **Inference speed**: ~15-20% faster than HiFi-GAN NSF
+    - **VRAM usage**: ~400-600 MB
+    - **Quality**: Comparable to RefineGAN with lower computational cost
+  </Tab>
+</Tabs>
+
+## Vocoder comparison
+
+| Vocoder | Pitch Required | Sample Rates | Quality | Speed | VRAM | Custom Pretrain |
+|---------|----------------|--------------|---------|-------|------|------------------|
+| **HiFi-GAN** | No | All | Good | Fastest | Low | No |
+| **HiFi-GAN NSF** | Yes | All | Very Good | Fast | Low | No |
+| **RefineGAN** | Yes | All | Excellent | Medium | Medium | Recommended |
+| **RingFormer** | Yes | All | Best | Slow | High | Required |
+| **PCPH-GAN** | Optional | All | Very Good | Fast | Medium | Recommended |
+
+<Note>
+**Custom pretrains**: RefineGAN, RingFormer, and PCPH-GAN benefit from vocoder-specific pretraining. Use the official pretrained checkpoints or train from scratch with matched discriminators.
+</Note>
+
+## Selecting a vocoder
+
+<AccordionGroup>
+  <Accordion title="For beginners">
+    **Recommendation**: HiFi-GAN NSF
+    
+    - Easiest to train
+    - No custom pretraining needed
+    - Good quality-to-speed ratio
+    - Wide community support
+  </Accordion>
+  
+  <Accordion title="For maximum quality">
+    **Recommendation**: RingFormer_v2
+    
+    - State-of-the-art audio quality
+    - Conformer-based temporal modeling
+    - ISTFT synthesis reduces artifacts
+    - Requires custom pretrained checkpoint
+  </Accordion>
+  
+  <Accordion title="For efficiency">
+    **Recommendation**: PCPH-GAN
+    
+    - Fast inference (~15-20% faster than NSF)
+    - Excellent quality (near-RefineGAN)
+    - Triton-fused kernels for GPU acceleration
+    - Lower VRAM than RingFormer
+  </Accordion>
+  
+  <Accordion title="For pitch-free models">
+    **Recommendation**: HiFi-GAN (Standard)
+    
+    - Only vocoder supporting `use_f0=False`
+    - Learns pitch implicitly from latents
+    - Simpler architecture
+    - Note: PCPH-GAN can also work pitch-free
+  </Accordion>
+</AccordionGroup>
+
+## Configuration example
+
+```python
+from rvc.lib.algorithm.synthesizers import Synthesizer
+
+# HiFi-GAN NSF (default)
+model = Synthesizer(
+    spec_channels=513,
+    segment_size=32,
+    inter_channels=192,
+    hidden_channels=192,
+    filter_channels=768,
+    n_heads=2,
+    n_layers=6,
+    kernel_size=3,
+    p_dropout=0,
+    resblock="1",
+    resblock_kernel_sizes=[3, 7, 11],
+    resblock_dilation_sizes=[[1, 3, 5], [1, 3, 5], [1, 3, 5]],
+    upsample_rates=[8, 8, 2, 2],
+    upsample_initial_channel=512,
+    upsample_kernel_sizes=[16, 16, 4, 4],
+    spk_embed_dim=109,
+    gin_channels=256,
+    sr=48000,
+    use_f0=True,
+    text_enc_hidden_dim=768,
+    vocoder="HiFi-GAN",  # Uses NSF when use_f0=True
+    checkpointing=False,
+    vits2_mode=True,
+)
+
+# RingFormer with ISTFT
+model_ringformer = Synthesizer(
+    ...,
+    vocoder="RingFormer_v2",
+    gen_istft_n_fft=120,  # For 48kHz
+    gen_istft_hop_size=30,
+    use_f0=True,  # Required
+    checkpointing=True,  # Recommended for RingFormer
+)
+
+# PCPH-GAN
+model_pcph = Synthesizer(
+    ...,
+    vocoder="PCPH-GAN",
+    use_f0=True,
+    checkpointing=False,
+)
+```
+
+## Related pages
+
+<CardGroup cols={3}>
+  <Card title="Architecture" icon="diagram-project" href="/concepts/architecture">
+    Understand the full RVC pipeline and VITS architecture
+  </Card>
+  <Card title="Embedders" icon="brain" href="/concepts/embedders">
+    Speaker embedding models for content extraction
+  </Card>
+  <Card title="Preprocessing" icon="filter" href="/concepts/preprocessing">
+    Prepare high-quality training datasets
+  </Card>
+</CardGroup>

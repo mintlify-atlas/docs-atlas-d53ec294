@@ -1,0 +1,390 @@
+---
+title: 'Preprocess Audio'
+description: 'Preprocess and slice audio datasets for RVC training'
+---
+
+## Overview
+
+The preprocessing API handles audio dataset preparation, including loading, filtering, slicing, resampling, and normalization. It supports both single-speaker and multi-speaker datasets.
+
+## Function Signature
+
+```python
+run_preprocess_script(
+    model_name: str,
+    dataset_path: str,
+    sample_rate: int,
+    cpu_threads: int,
+    cut_preprocess: str,
+    process_effects: bool,
+    noise_reduction: bool,
+    clean_strength: float,
+    chunk_len: float,
+    overlap_len: float,
+    normalization_mode: str = "post_peak",
+    loading_resampling: str = "librosa",
+    use_smart_cutter: bool = False
+)
+```
+
+## Parameters
+
+<ParamField path="model_name" type="string" required>
+  Name of the model. Creates directory at `logs/{model_name}/` for processed files.
+</ParamField>
+
+<ParamField path="dataset_path" type="string" required>
+  Path to the input audio dataset directory.
+  
+  **Single-speaker:** Place audio files directly in the directory
+  
+  **Multi-speaker:** Use subdirectories named `0_speaker_name`, `1_speaker_name`, etc.
+</ParamField>
+
+<ParamField path="sample_rate" type="integer" required>
+  Target sample rate for training audio.
+  
+  **Options:** `32000`, `40000`, `48000`
+</ParamField>
+
+<ParamField path="cpu_threads" type="integer" required>
+  Number of CPU threads for parallel processing. Set to `0` for auto-detection.
+</ParamField>
+
+### Audio Slicing
+
+<ParamField path="cut_preprocess" type="string" required>
+  Method for slicing audio into training segments.
+  
+  **Options:**
+  - `"Skip"` - No slicing, use full audio files
+  - `"Simple"` - Fixed-length chunks with overlap
+  - `"Automatic"` - Voice activity detection-based slicing
+</ParamField>
+
+<ParamField path="chunk_len" type="float" default={3.0}>
+  Length of each audio chunk in seconds (for Simple mode).
+  
+  **Recommended:** 3-5 seconds
+</ParamField>
+
+<ParamField path="overlap_len" type="float" default={0.3}>
+  Overlap between consecutive chunks in seconds (for Simple mode).
+  
+  **Recommended:** 0.3-0.5 seconds
+</ParamField>
+
+### Audio Processing
+
+<ParamField path="process_effects" type="boolean" default={false}>
+  Apply high-pass filter to remove low-frequency noise below 48 Hz.
+</ParamField>
+
+<ParamField path="noise_reduction" type="boolean" default={false}>
+  Apply noise reduction algorithm to clean audio.
+</ParamField>
+
+<ParamField path="clean_strength" type="float" default={0.7}>
+  Noise reduction strength (0.0-1.0). Only used if `noise_reduction` is true.
+  
+  **Range:** 0.0 (no reduction) to 1.0 (maximum reduction)
+</ParamField>
+
+### Normalization
+
+<ParamField path="normalization_mode" type="string" default="post_peak">
+  Audio normalization method.
+  
+  **Options:**
+  - `"post_peak"` - Peak normalization to 0.95 after slicing
+  - `"none"` - No normalization
+</ParamField>
+
+### Advanced Options
+
+<ParamField path="loading_resampling" type="string" default="librosa">
+  Audio loading and resampling engine.
+  
+  **Options:**
+  - `"librosa"` - SoXr VHQ resampling (higher quality)
+  - `"ffmpeg"` - FFmpeg windowed sinc with Blackman-Nuttall (faster)
+</ParamField>
+
+<ParamField path="use_smart_cutter" type="boolean" default={false}>
+  Enable AI-powered SmartCutter for intelligent audio segmentation.
+  
+  Requires SmartCutter model files in `rvc/models/smartcutter/`
+</ParamField>
+
+## Response
+
+<ResponseField name="message" type="string">
+  Success message with model name.
+  
+  **Example:** `"Model my_voice_model preprocessed successfully."`
+</ResponseField>
+
+## Output Structure
+
+Preprocessing creates the following structure in `logs/{model_name}/`:
+
+```
+logs/
+└── {model_name}/
+    ├── sliced_audios/          # Processed audio at target sample rate
+    │   ├── 0_0_0.wav
+    │   ├── 0_0_1.wav
+    │   └── ...
+    ├── sliced_audios_16k/      # Downsampled to 16kHz for feature extraction
+    │   ├── 0_0_0.wav
+    │   ├── 0_0_1.wav
+    │   └── ...
+    └── model_info.json         # Dataset metadata
+```
+
+### File Naming Convention
+
+Sliced files use the format: `{speaker_id}_{file_index}_{slice_index}.wav`
+
+- `speaker_id`: 0 for single-speaker, 0-N for multi-speaker
+- `file_index`: Index of the original file
+- `slice_index`: Slice number within that file
+
+## Processing Pipeline
+
+### 1. Audio Loading (`preprocess.py:171-175`)
+
+```python
+if loading_resampling == "librosa":
+    audio = load_audio(path, self.sr)  # SoXr VHQ
+else:
+    audio = load_audio_ffmpeg(path, self.sr)  # FFmpeg
+```
+
+### 2. High-Pass Filtering (`preprocess.py:181-182`)
+
+When `process_effects=True`, applies 5th-order Butterworth high-pass at 48 Hz:
+
+```python
+self.b_high, self.a_high = signal.butter(N=5, Wn=48, btype="high", fs=self.sr)
+audio = signal.lfilter(self.b_high, self.a_high, audio)
+```
+
+### 3. Noise Reduction (`preprocess.py:183-185`)
+
+When `noise_reduction=True`:
+
+```python
+import noisereduce as nr
+audio = nr.reduce_noise(y=audio, sr=self.sr, prop_decrease=clean_strength)
+```
+
+### 4. Audio Slicing
+
+#### Skip Mode (`preprocess.py:188-189`)
+Saves entire file without slicing.
+
+#### Simple Mode (`preprocess.py:190-154`)
+Fixed-length chunks with overlap:
+
+```python
+chunk_len_smpl = secs_to_samples(chunk_len, self.sr)
+stride = chunk_len_smpl - secs_to_samples(overlap_len, self.sr)
+
+for i in range(0, len(audio), stride):
+    chunk = audio[i : i + chunk_len_smpl]
+    # Save chunk and 16k version
+```
+
+#### Automatic Mode (`preprocess.py:192-207`)
+Voice activity detection-based slicing using `Slicer` class:
+
+```python
+self.slicer = Slicer(
+    sr=sr,
+    threshold=-42,      # dB threshold for silence
+    min_length=1500,    # Minimum segment length (ms)
+    min_interval=400,   # Minimum silence interval (ms)
+    hop_size=15,        # Analysis hop size (ms)
+    max_sil_kept=500,   # Maximum silence to keep (ms)
+)
+
+for audio_segment in self.slicer.slice(audio):
+    # Process 3-second chunks with 0.3s overlap
+```
+
+### 5. Resampling to 16kHz (`preprocess.py:91-104`)
+
+All slices are resampled to 16kHz for feature extraction:
+
+```python
+if loading_resampling == "librosa":
+    chunk_16k = librosa.resample(
+        audio, orig_sr=self.sr, target_sr=16000, res_type="soxr_vhq"
+    )
+else:
+    chunk_16k = load_audio_ffmpeg(
+        audio, sample_rate=16000, source_sr=self.sr
+    )
+```
+
+### 6. Peak Normalization (`preprocess.py:492-503`)
+
+When `normalization_mode="post_peak"`:
+
+```python
+peak_amp = np.max(np.abs(audio))
+if peak_amp > 0:
+    normalized = (audio / peak_amp) * 0.95
+```
+
+## Multi-Speaker Datasets
+
+For multi-speaker training:
+
+1. **Directory Structure:**
+   ```
+   dataset/
+   ├── 0_speaker_one/
+   │   ├── audio1.wav
+   │   └── audio2.wav
+   ├── 1_speaker_two/
+   │   ├── audio1.wav
+   │   └── audio2.wav
+   └── 2_speaker_three/
+       └── audio1.wav
+   ```
+
+2. **Speaker ID Assignment:**
+   - Extracted from folder name prefix (e.g., `0_`, `1_`, `2_`)
+   - Must be contiguous integers starting from 0
+   - Validation ensures no missing IDs (`preprocess.py:399-422`)
+
+3. **Error Checking:**
+   ```python
+   detected_sids = {0, 1, 2}
+   expected_sids = {0, 1, 2}
+   if detected_sids != expected_sids:
+       # FATAL: Speaker IDs not contiguous
+   ```
+
+## SmartCutter Integration
+
+When `use_smart_cutter=True`, AI-powered segmentation is applied:
+
+```python
+sc_engine = SmartCutterInterface(sr, ckpt_dir)
+sc_engine.load_model()
+
+for file_path in audio_paths:
+    # Process with neural network
+    sc_engine.process_file(input_path, output_path)
+
+sc_engine.unload()  # Free GPU memory
+```
+
+## Code Examples
+
+<CodeGroup>
+```python Basic Preprocessing
+from core import run_preprocess_script
+
+# Preprocess single-speaker dataset
+result = run_preprocess_script(
+    model_name="my_voice_model",
+    dataset_path="./datasets/my_voice",
+    sample_rate=48000,
+    cpu_threads=8,
+    cut_preprocess="Automatic",
+    process_effects=True,
+    noise_reduction=True,
+    clean_strength=0.7,
+    chunk_len=3.0,
+    overlap_len=0.3
+)
+
+print(result)  # "Model my_voice_model preprocessed successfully."
+```
+
+```python Multi-Speaker Dataset
+# Preprocess multi-speaker dataset
+result = run_preprocess_script(
+    model_name="multi_speaker_model",
+    dataset_path="./datasets/multiple_speakers",
+    sample_rate=48000,
+    cpu_threads=16,
+    cut_preprocess="Simple",
+    process_effects=True,
+    noise_reduction=False,
+    clean_strength=0.5,
+    chunk_len=4.0,
+    overlap_len=0.5,
+    normalization_mode="post_peak",
+    loading_resampling="ffmpeg"  # Faster resampling
+)
+```
+
+```python High-Quality Processing
+# Maximum quality with SmartCutter
+result = run_preprocess_script(
+    model_name="hq_model",
+    dataset_path="./datasets/studio_recordings",
+    sample_rate=48000,
+    cpu_threads=0,  # Auto-detect
+    cut_preprocess="Automatic",
+    process_effects=True,
+    noise_reduction=True,
+    clean_strength=0.5,
+    chunk_len=3.5,
+    overlap_len=0.4,
+    normalization_mode="post_peak",
+    loading_resampling="librosa",  # Highest quality
+    use_smart_cutter=True  # AI segmentation
+)
+```
+
+```python Quick Processing
+# Fast preprocessing without filters
+result = run_preprocess_script(
+    model_name="quick_test",
+    dataset_path="./datasets/test_audio",
+    sample_rate=40000,
+    cpu_threads=0,
+    cut_preprocess="Skip",  # No slicing
+    process_effects=False,
+    noise_reduction=False,
+    clean_strength=0.0,
+    chunk_len=3.0,
+    overlap_len=0.3,
+    normalization_mode="none",
+    loading_resampling="ffmpeg"
+)
+```
+</CodeGroup>
+
+## Performance Considerations
+
+- **CPU Threads:** More threads speed up processing but increase memory usage
+- **Librosa vs FFmpeg:** Librosa provides higher quality, FFmpeg is faster
+- **SmartCutter:** GPU-accelerated but requires model download
+- **Automatic Slicing:** Slower than Simple mode but better for variable-length speech
+- **Noise Reduction:** Significantly increases processing time
+
+## Dataset Metadata
+
+Preprocessing saves metadata to `logs/{model_name}/model_info.json`:
+
+```json
+{
+    "total_dataset_duration": "00:15:32",
+    "total_seconds": 932.5
+}
+```
+
+## Notes
+
+- Supported input formats: WAV, MP3, FLAC, OGG, OPUS, AAC
+- Output is always WAV (32-bit float)
+- Minimum chunk length after slicing: 1 second
+- Final chunks shorter than 1s are discarded or padded
+- 16kHz versions are used only for feature extraction, not training

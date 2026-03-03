@@ -1,0 +1,781 @@
+---
+title: Preprocessing
+description: Dataset preparation, audio slicing, and normalization pipelines
+---
+
+Preprocessing transforms raw audio files into training-ready datasets by performing silence removal, resampling, normalization, and optional noise reduction. RVC's preprocessing pipeline is implemented in `rvc/train/preprocess/preprocess.py`.
+
+## Overview
+
+The preprocessing stage prepares two versions of your dataset:
+
+1. **High-resolution audio** (`sliced_audios/`): Training sample rate (32/40/48 kHz)
+2. **16 kHz audio** (`sliced_audios_16k/`): For embedder feature extraction
+
+<CardGroup cols={3}>
+  <Card title="Slicing methods" icon="scissors">
+    Skip, Simple, Automatic, and SmartCutter options
+  </Card>
+  <Card title="Audio processing" icon="waveform">
+    High-pass filtering, noise reduction, resampling
+  </Card>
+  <Card title="Normalization" icon="sliders">
+    Peak normalization for consistent training levels
+  </Card>
+</CardGroup>
+
+## Preprocessing pipeline
+
+### PreProcess class
+
+The `PreProcess` class (`rvc/train/preprocess/preprocess.py:56`) handles audio processing:
+
+```python
+class PreProcess:
+    def __init__(self, sr: int, exp_dir: str):
+        # Silence detection using Slicer
+        self.slicer = Slicer(
+            sr=sr,
+            threshold=-42,      # dB threshold for silence
+            min_length=1500,    # Min segment length (ms)
+            min_interval=400,   # Min silence interval (ms)
+            hop_size=15,        # RMS calculation hop (ms)
+            max_sil_kept=500,   # Max silence kept at edges (ms)
+        )
+        
+        self.sr = sr
+        
+        # High-pass filter to remove DC offset and rumble
+        self.b_high, self.a_high = signal.butter(
+            N=5, Wn=48, btype="high", fs=self.sr
+        )
+        
+        self.exp_dir = exp_dir
+        self.gt_wavs_dir = os.path.join(exp_dir, "sliced_audios")
+        self.wavs16k_dir = os.path.join(exp_dir, "sliced_audios_16k")
+        os.makedirs(self.gt_wavs_dir, exist_ok=True)
+        os.makedirs(self.wavs16k_dir, exist_ok=True)
+```
+
+### Slicing methods
+
+RVC offers four slicing approaches:
+
+<Tabs>
+  <Tab title="Skip">
+    **No slicing** - Keeps entire audio files intact.
+    
+    ```python
+    if cut_preprocess == "Skip":
+        self.process_audio_segment(audio, sid, idx0, 0, loading_resampling)
+    ```
+    
+    **Use when**:
+    - Audio files are already properly segmented
+    - Training on long-form speech (lectures, audiobooks)
+    - Dataset has consistent segment lengths
+    
+    **Limitations**: May cause training instability if files vary widely in length.
+  </Tab>
+  
+  <Tab title="Simple">
+    **Fixed-length chunking** with overlap.
+    
+    ```python
+    def simple_cut(self, audio, sid, idx0, chunk_len, overlap_len, loading_resampling):
+        chunk_len_smpl = secs_to_samples(chunk_len, self.sr)
+        stride = chunk_len_smpl - secs_to_samples(overlap_len, self.sr)
+        
+        slice_idx = 0
+        i = 0
+        while i < len(audio):
+            chunk = audio[i : i + chunk_len_smpl]
+            
+            # Pad final chunk if > 1 second
+            if len(chunk) < chunk_len_smpl:
+                padding_needed = chunk_len_smpl - len(chunk)
+                if len(chunk) > self.sr * 1.0:
+                    padding = np.zeros(padding_needed, dtype=np.float32)
+                    chunk = np.concatenate((chunk, padding))
+                else:
+                    break
+            
+            # Save chunk at both sample rates
+            wavfile.write(
+                os.path.join(self.gt_wavs_dir, f"{sid}_{idx0}_{slice_idx}.wav"),
+                self.sr, chunk.astype(np.float32)
+            )
+            
+            # Resample to 16k for embedder
+            chunk_16k = librosa.resample(
+                chunk, orig_sr=self.sr, target_sr=16000, res_type="soxr_vhq"
+            )
+            wavfile.write(
+                os.path.join(self.wavs16k_dir, f"{sid}_{idx0}_{slice_idx}.wav"),
+                16000, chunk_16k.astype(np.float32)
+            )
+            
+            slice_idx += 1
+            i += stride
+    ```
+    
+    **Parameters**:
+    - `chunk_len`: Segment duration (e.g., 10.0 seconds)
+    - `overlap_len`: Overlap between segments (e.g., 0.3 seconds)
+    
+    **Use when**:
+    - Training on long recordings without clear pauses
+    - Consistent segment lengths required
+    - Simple processing pipeline preferred
+  </Tab>
+  
+  <Tab title="Automatic">
+    **Silence-based slicing** using RMS energy detection.
+    
+    ```python
+    elif cut_preprocess == "Automatic":
+        idx1 = 0
+        for audio_segment in self.slicer.slice(audio):
+            i = 0
+            while True:
+                start = int(self.sr * (PERCENTAGE - OVERLAP) * i)
+                i += 1
+                if len(audio_segment[start:]) > (PERCENTAGE + OVERLAP) * self.sr:
+                    tmp_audio = audio_segment[start : start + int(PERCENTAGE * self.sr)]
+                    self.process_audio_segment(tmp_audio, sid, idx0, idx1, loading_resampling)
+                    idx1 += 1
+                else:
+                    tmp_audio = audio_segment[start:]
+                    self.process_audio_segment(tmp_audio, sid, idx0, idx1, loading_resampling)
+                    idx1 += 1
+                    break
+    ```
+    
+    **Constants** (defined at module level):
+    ```python
+    OVERLAP = 0.3        # 300ms overlap
+    PERCENTAGE = 3.0     # 3 second target segments
+    ```
+    
+    **Slicer parameters**:
+    - `threshold=-42`: Silence threshold in dB
+    - `min_length=1500`: Min segment length (1.5s)
+    - `min_interval=400`: Min silence gap (400ms)
+    - `max_sil_kept=500`: Max silence preserved at edges (500ms)
+    
+    **Use when**:
+    - Audio has natural pauses (speech, singing)
+    - Want to preserve phrase boundaries
+    - Dataset has variable speaking rates
+  </Tab>
+  
+  <Tab title="SmartCutter">
+    **AI-powered silence removal** using neural network predictions.
+    
+    ```python
+    if use_smart_cutter and sc_engine:
+        temp_speaker_dir = os.path.join(exp_dir, "smart_cut_temp", str(sid))
+        os.makedirs(temp_speaker_dir, exist_ok=True)
+        
+        for file_path in audio_paths:
+            filename = os.path.basename(file_path)
+            out_path = os.path.join(temp_speaker_dir, filename)
+            
+            sc_engine.process_file(file_path, out_path)
+            current_batch_paths.append(out_path)
+    ```
+    
+    **SmartCutter features**:
+    - Neural network-based silence detection
+    - Phase-aware cutting at zero crossings
+    - Configurable silence target duration
+    - Gradient-smoothed fades to prevent clicks
+    
+    **Configuration** (`smartcutter/inference.py:23`):
+    ```python
+    SILENCE_TARGET_DURATION = 0.100  # 100ms silence gaps
+    MIN_SEGMENT_DURATION_MS = 100    # Minimum viable segment
+    STABILITY_NOISE = False          # Inject noise for model stability
+    STABILITY_DB_LEVEL = -75.0       # Noise level (dB)
+    ENABLE_BRIDGING = True           # Fill prediction gaps
+    ```
+    
+    **Use when**:
+    - Maximum quality required
+    - Dataset has complex silence patterns
+    - Budget allows GPU processing (SmartCutter runs on CUDA)
+  </Tab>
+</Tabs>
+
+## SmartCutter deep dive
+
+SmartCutter (`rvc/train/preprocess/smartcutter/inference.py`) uses a U-Net architecture to predict silence masks:
+
+### Architecture
+
+```python
+class SmartCutterInterface:
+    def __init__(self, sr, ckpt_dir, device="cuda"):
+        self.sr = sr
+        self.device = torch.device(device if torch.cuda.is_available() else "cpu")
+        self.model_version = MODEL_VERSION  # "v3" or "v5"
+        self.ckpt_dir = ckpt_dir
+        
+        self.model = None
+        self.mel_transform = None
+        self.static_buffer = None
+        self.loaded = False
+    
+    def load_model(self):
+        model_path = os.path.join(self.ckpt_dir, f"{self.model_version}_model_{self.sr}.pth")
+        
+        if self.model_version == "v3":
+            self.model = DSCA_ResUNet_v3(n_channels=2, n_classes=1).to(self.device)
+        elif self.model_version == "v5":
+            self.model = CGA_ResUNet(n_channels=2, n_classes=1).to(self.device)
+        
+        self.model.load_state_dict(torch.load(model_path, map_location=self.device))
+        self.model.eval()
+        
+        # Mel-spectrogram transform
+        curr_hop = self.sr // 100
+        if self.sr in [48000, 40000]:
+            n_fft, n_mels = 2048, 160
+        else:
+            n_fft, n_mels = 1024, 128
+        
+        self.mel_transform = torchaudio.transforms.MelSpectrogram(
+            sample_rate=self.sr, n_mels=n_mels, n_fft=n_fft, hop_length=curr_hop
+        ).to(self.device)
+```
+
+### Inference pipeline
+
+SmartCutter uses **Weighted Overlap-Add (WOLA)** for long audio:
+
+```python
+def process_grid_aligned(model, transform, waveform, sr, hop_length, device, static_input_buffer):
+    CHUNK_SEC = 8.0
+    OVERLAP_SEC = CHUNK_SEC / 2
+    
+    chunk_samples = int(CHUNK_SEC * sr)
+    overlap_samples = int(OVERLAP_SEC * sr)
+    stride_samples = chunk_samples - overlap_samples
+    
+    # Accumulators for mask and weights
+    mask_accumulator = torch.zeros((1, total_frames), device='cpu')
+    weight_accumulator = torch.zeros((1, total_frames), device='cpu')
+    
+    # Hanning window for smooth blending
+    window = torch.hann_window(frames_per_chunk, device=device).view(1, -1)
+    window_cpu = window.cpu()
+    
+    current_sample = 0
+    with torch.no_grad():
+        while current_sample < total_samples:
+            chunk_wav = waveform[:, current_sample:current_sample + chunk_samples]
+            
+            # Pad if necessary
+            if chunk_wav.shape[1] < chunk_samples:
+                chunk_wav = F.pad(chunk_wav, (0, chunk_samples - chunk_wav.shape[1]))
+            
+            # Inference
+            raw_mask = _run_inference(model, transform, chunk_wav.to(device), device, static_input_buffer)
+            
+            # Accumulate weighted predictions
+            start_frame = int(round(current_sample / hop_length))
+            mask_accumulator[:, start_frame:start_frame + frames_per_chunk] += (raw_mask.cpu() * window_cpu)
+            weight_accumulator[:, start_frame:start_frame + frames_per_chunk] += window_cpu
+            
+            current_sample += stride_samples
+    
+    # Normalize by weights
+    weight_accumulator[weight_accumulator < 1e-6] = 1.0
+    final_mask = mask_accumulator / weight_accumulator
+    return final_mask
+```
+
+### Zero-crossing detection
+
+SmartCutter snaps cuts to zero crossings to prevent clicks:
+
+```python
+def find_cuts(mask, waveform, sr):
+    mask_binary = (mask > CUTTING_PROBABILITY).float()
+    
+    # Find rough silence regions
+    diff = torch.diff(mask_binary, prepend=torch.tensor([0]), append=torch.tensor([0]))
+    rough_starts = torch.where(diff == 1)[0]
+    rough_ends = torch.where(diff == -1)[0]
+    
+    # Filter segments < MIN_SEGMENT_DURATION_MS
+    min_samples = int(sr * (MIN_SEGMENT_DURATION_MS / 1000.0))
+    durations = rough_ends - rough_starts
+    valid_indices = torch.where(durations >= min_samples)[0]
+    rough_starts = rough_starts[valid_indices]
+    rough_ends = rough_ends[valid_indices]
+    
+    # Apply safety buffer
+    buffer_samples = int(sr * (SAFETY_BUFFER_MS / 1000.0))
+    rough_starts = rough_starts + buffer_samples
+    rough_ends = rough_ends - buffer_samples
+    
+    # Find zero crossings
+    wav_mono = waveform.mean(dim=0)
+    zero_crossings = torch.diff(torch.sign(wav_mono))
+    valid_zc_indices = torch.where(zero_crossings != 0)[0]
+    
+    # Snap to nearest zero crossing
+    search_win_samples = int(sr * (SEARCH_WINDOW_MS / 1000))
+    safe_starts = snap_to_nearest(rough_starts, valid_zc_indices)
+    safe_ends = snap_to_nearest(rough_ends, valid_zc_indices)
+    
+    return safe_starts, safe_ends
+```
+
+<Info>
+**Zero-crossing snap**: Ensures cuts occur when the waveform crosses the zero amplitude line, eliminating pops and clicks that occur when abruptly cutting mid-cycle.
+</Info>
+
+## Audio processing options
+
+### High-pass filtering
+
+Removes DC offset and low-frequency rumble:
+
+```python
+if process_effects:
+    audio = signal.lfilter(self.b_high, self.a_high, audio)
+```
+
+**Butterworth filter**: 5th-order high-pass at 48 Hz cutoff
+
+**Effect**: Reduces rumble, breath noise, and mic handling artifacts below 48 Hz
+
+### Noise reduction
+
+Optional spectral gating using `noisereduce`:
+
+```python
+if noise_reduction:
+    import noisereduce as nr
+    audio = nr.reduce_noise(y=audio, sr=self.sr, prop_decrease=reduction_strength)
+```
+
+**Parameters**:
+- `reduction_strength`: 0.0-1.0 (default: 0.7)
+  - 0.5: Gentle reduction, preserves naturalness
+  - 0.7: Balanced (default)
+  - 0.9: Aggressive, may introduce artifacts
+
+<Warning>
+**Over-reduction risks**: High `reduction_strength` can cause:
+- Musical noise artifacts
+- Loss of consonant clarity
+- Unnatural vocal timbre
+
+Test values between 0.5-0.7 first.
+</Warning>
+
+### Resampling methods
+
+Two resampling backends are available:
+
+<Tabs>
+  <Tab title="Librosa (SoXr VHQ)">
+    **High-quality variable-rate resampling** using SoXr.
+    
+    ```python
+    if loading_resampling == "librosa":
+        chunk_16k = librosa.resample(
+            audio, orig_sr=self.sr, target_sr=16000, res_type="soxr_vhq"
+        )
+    ```
+    
+    **Characteristics**:
+    - Very high quality (VHQ mode)
+    - Kaiser window with β=14.77
+    - 99.97% passband, -180 dB stopband
+    - Slower than FFmpeg (~2-3x)
+    
+    **Use when**: Quality is paramount over speed
+  </Tab>
+  
+  <Tab title="FFmpeg">
+    **Fast sinc interpolation** using FFmpeg's resampler.
+    
+    ```python
+    else:  # ffmpeg
+        chunk_16k = load_audio_ffmpeg(
+            audio, sample_rate=16000, source_sr=self.sr,
+        )
+    ```
+    
+    **Implementation** (`rvc/lib/utils.py:100`):
+    ```python
+    def load_audio_ffmpeg(source, sample_rate, source_sr=None):
+        if isinstance(source, np.ndarray):
+            if source.dtype != np.float32:
+                source = source.astype(np.float32)
+            if source.ndim > 1:
+                source = np.mean(source, axis=1)
+            
+            process = (
+                ffmpeg
+                .input('pipe:0', format='f32le', acodec='pcm_f32le', ar=source_sr, ac=1)
+                .output('pipe:1', format='f32le', acodec='pcm_f32le', ar=sample_rate)
+                .run_async(pipe_stdin=True, pipe_stdout=True, quiet=True)
+            )
+            out, err = process.communicate(input=source.tobytes())
+            return np.frombuffer(out, np.float32).flatten()
+    ```
+    
+    **Characteristics**:
+    - Windowed sinc with Blackman-Nuttall window
+    - Fast processing (~2-3x faster than SoXr)
+    - Excellent quality for most use cases
+    
+    **Use when**: Speed is important and quality is acceptable
+  </Tab>
+</Tabs>
+
+## Normalization modes
+
+RVC supports peak normalization after preprocessing:
+
+### Post-peak normalization
+
+```python
+if normalization_mode == "post_peak":
+    gt_wavs_dir = os.path.join(exp_dir, "sliced_audios")
+    wavs16k_dir = os.path.join(exp_dir, "sliced_audios_16k")
+    
+    audio_files = [f for f in os.listdir(gt_wavs_dir) if f.endswith(".wav")]
+    
+    for file_name in audio_files:
+        # Process ground truth audio
+        gt_path = os.path.join(gt_wavs_dir, file_name)
+        gt_audio, gt_sr = sf.read(gt_path)
+        
+        # Peak normalization to 0.95
+        peak_amp = np.max(np.abs(gt_audio))
+        if peak_amp > 0:
+            gt_normalized = (gt_audio / peak_amp) * 0.95
+        else:
+            gt_normalized = gt_audio
+        
+        wavfile.write(gt_path, gt_sr, gt_normalized.astype(np.float32))
+        
+        # Process 16k audio
+        k16_path = os.path.join(wavs16k_dir, file_name)
+        k16_audio, k16_sr = sf.read(k16_path)
+        
+        peak_amp_16k = np.max(np.abs(k16_audio))
+        if peak_amp_16k > 0:
+            k16_normalized = (k16_audio / peak_amp_16k) * 0.95
+        else:
+            k16_normalized = k16_audio
+        
+        wavfile.write(k16_path, k16_sr, k16_normalized.astype(np.float32))
+```
+
+**Target level**: 0.95 (-0.44 dB)
+
+**Purpose**: Ensures consistent training levels across all audio segments while leaving headroom for processing artifacts.
+
+<Note>
+Normalization is applied **per-segment** after slicing. This prevents quiet segments from being over-amplified.
+</Note>
+
+## Multi-speaker preprocessing
+
+RVC supports multi-speaker datasets with speaker ID-based directory structure:
+
+### Directory structure
+
+```
+input_root/
+├── 0_speaker_one/
+│   ├── audio1.wav
+│   └── audio2.wav
+├── 1_speaker_two/
+│   ├── audio1.wav
+│   └── audio2.wav
+└── 2_speaker_three/
+    ├── audio1.wav
+    └── audio2.wav
+```
+
+**Naming convention**: `{speaker_id}_{speaker_name}/`
+
+- Speaker IDs must be contiguous integers starting from 0
+- Folder names must start with the integer ID
+- Underscores separate ID from descriptive name
+
+### Speaker ID validation
+
+```python
+if speaker_count > 1:
+    detected_sids = set()
+    for folder_path in speaker_map.keys():
+        if folder_path == input_root:
+            detected_sids.add(0)
+        else:
+            try:
+                folder_name = os.path.basename(folder_path)
+                sid = int(folder_name.split('_')[0])
+                detected_sids.add(sid)
+            except (ValueError, IndexError):
+                logger.error(f"FATAL: Folder '{folder_name}' is invalid for multi-speaker. "
+                             f"Folders must start with an integer (e.g., '0_name').")
+                sys.exit(1)
+    
+    expected_sids = set(range(speaker_count))
+    if detected_sids != expected_sids:
+        missing = sorted(list(expected_sids - detected_sids))
+        logger.error(f"FATAL: Speaker IDs are not contiguous or missing 0. "
+                     f"Detected: {sorted(list(detected_sids))}. Missing: {missing}")
+        sys.exit(1)
+```
+
+<Warning>
+**Contiguity requirement**: Speaker IDs must be 0, 1, 2, ..., N-1 with no gaps. The script will exit if IDs are non-contiguous or missing 0.
+</Warning>
+
+## Command-line usage
+
+```bash
+python rvc/train/preprocess/preprocess.py \
+    <experiment_directory> \
+    <input_root> \
+    <sample_rate> \
+    <num_processes or 'none'> \
+    <cut_preprocess> \
+    <process_effects> \
+    <noise_reduction> \
+    <reduction_strength> \
+    <chunk_len> \
+    <overlap_len> \
+    <normalization_mode> \
+    <loading_resampling> \
+    <use_smart_cutter>
+```
+
+**Example**:
+
+```bash
+python rvc/train/preprocess/preprocess.py \
+    experiments/my_model \
+    datasets/speech_data \
+    48000 \
+    8 \
+    Automatic \
+    True \
+    False \
+    0.7 \
+    10.0 \
+    0.3 \
+    post_peak \
+    librosa \
+    False
+```
+
+### Parameters
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `experiment_directory` | str | Output directory for preprocessed files |
+| `input_root` | str | Source audio directory |
+| `sample_rate` | int | Training sample rate (32000, 40000, 48000) |
+| `num_processes` | int/str | CPU cores to use ('none' = auto-detect) |
+| `cut_preprocess` | str | Slicing method: Skip, Simple, Automatic |
+| `process_effects` | bool | Enable high-pass filtering |
+| `noise_reduction` | bool | Enable noise reduction |
+| `reduction_strength` | float | Noise reduction strength (0.0-1.0) |
+| `chunk_len` | float | Chunk length for Simple mode (seconds) |
+| `overlap_len` | float | Overlap for Simple mode (seconds) |
+| `normalization_mode` | str | "post_peak" or "" (none) |
+| `loading_resampling` | str | "librosa" or "ffmpeg" |
+| `use_smart_cutter` | bool | Enable SmartCutter |
+
+## Output structure
+
+After preprocessing, the experiment directory contains:
+
+```
+experiment_directory/
+├── sliced_audios/          # High-resolution audio (training SR)
+│   ├── 0_0_0.wav
+│   ├── 0_0_1.wav
+│   └── ...
+├── sliced_audios_16k/      # 16 kHz audio (embedder extraction)
+│   ├── 0_0_0.wav
+│   ├── 0_0_1.wav
+│   └── ...
+└── model_info.json         # Dataset statistics
+```
+
+**Filename format**: `{speaker_id}_{file_index}_{slice_index}.wav`
+
+### model_info.json
+
+```json
+{
+    "total_dataset_duration": "01:23:45",
+    "total_seconds": 5025.0
+}
+```
+
+## Performance considerations
+
+<Tabs>
+  <Tab title="CPU cores">
+    Preprocessing uses multiprocessing for parallel audio processing:
+    
+    ```python
+    if num_processes.lower() == "none":
+        num_processes = multiprocessing.cpu_count()
+    else:
+        num_processes = int(num_processes)
+    
+    with multiprocessing.Pool(processes=num_processes) as pool:
+        for result in pool.imap_unordered(_process_audio_worker, arg_list):
+            if result:
+                total_audio_length += result
+    ```
+    
+    **Recommendations**:
+    - Small datasets (< 1 hour): 4-8 cores
+    - Medium datasets (1-10 hours): 8-16 cores
+    - Large datasets (> 10 hours): 16+ cores or 'none' (auto)
+  </Tab>
+  
+  <Tab title="SmartCutter GPU">
+    SmartCutter requires CUDA for optimal performance:
+    
+    - **Sequential processing**: Files processed one at a time on GPU
+    - **VRAM usage**: ~1-2 GB for model + activations
+    - **Speed**: ~5-10x realtime on modern GPUs
+    
+    For CPU-only systems, SmartCutter falls back to CPU inference (~0.5-1x realtime).
+  </Tab>
+  
+  <Tab title="Disk I/O">
+    Preprocessing writes two copies of each audio segment:
+    
+    - High-resolution WAV (32/40/48 kHz)
+    - 16 kHz WAV for embedders
+    
+    **Disk space estimate**:
+    - 1 hour of 48 kHz mono audio ≈ 350 MB
+    - 1 hour of 16 kHz mono audio ≈ 115 MB
+    - Total: ~465 MB per hour of source audio
+    
+    Use SSDs for large datasets to avoid I/O bottlenecks.
+  </Tab>
+</Tabs>
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="SmartCutter model not found">
+    **Symptom**: `FileNotFoundError: [SmartCutter] Model not found: rvc/models/smartcutter/v3_model_48000.pth`
+    
+    **Solution**: Download SmartCutter models from the official repository:
+    ```bash
+    mkdir -p rvc/models/smartcutter
+    # Download v3 models for each sample rate
+    wget https://path/to/v3_model_48000.pth -O rvc/models/smartcutter/v3_model_48000.pth
+    wget https://path/to/v3_model_40000.pth -O rvc/models/smartcutter/v3_model_40000.pth
+    wget https://path/to/v3_model_32000.pth -O rvc/models/smartcutter/v3_model_32000.pth
+    ```
+  </Accordion>
+  
+  <Accordion title="Noise reduction artifacts">
+    **Symptom**: Processed audio sounds "underwater" or has musical noise
+    
+    **Solutions**:
+    1. Reduce `reduction_strength` to 0.5-0.6
+    2. Disable noise reduction for clean studio recordings
+    3. Apply noise reduction selectively to noisy files only
+    4. Use Audacity or RX for manual noise profiling
+  </Accordion>
+  
+  <Accordion title="Slicing too aggressive">
+    **Symptom**: Audio cut into many tiny segments, missing context
+    
+    **Automatic mode fixes**:
+    1. Increase `min_length` in Slicer (default: 1500 ms)
+    2. Lower `threshold` (default: -42 dB) to detect more silence
+    3. Increase `min_interval` (default: 400 ms) to require longer pauses
+    
+    **Simple mode fixes**:
+    1. Increase `chunk_len` (e.g., 15.0 seconds)
+    2. Reduce `overlap_len` if segments are too redundant
+  </Accordion>
+  
+  <Accordion title="Multi-speaker ID errors">
+    **Symptom**: `FATAL: Speaker IDs are not contiguous or missing 0`
+    
+    **Verification**:
+    ```bash
+    ls input_root/
+    # Should show:
+    # 0_speaker_one/
+    # 1_speaker_two/
+    # 2_speaker_three/
+    ```
+    
+    **Common mistakes**:
+    - Starting IDs at 1 instead of 0
+    - Gaps in ID sequence (0, 1, 3 instead of 0, 1, 2)
+    - Folder names without leading ID
+    - Non-numeric characters before underscore
+  </Accordion>
+</AccordionGroup>
+
+## Best practices
+
+<AccordionGroup>
+  <Accordion title="Dataset quality">
+    - **Sample rate**: Use 48000 Hz for best quality (40000 Hz for balance, 32000 Hz for speed)
+    - **Bit depth**: 16-bit or 24-bit WAV, avoid compressed formats (MP3, AAC)
+    - **Background noise**: Minimize during recording; light noise reduction is OK
+    - **Consistent recording**: Same mic, distance, and room for each speaker
+  </Accordion>
+  
+  <Accordion title="Slicing strategy">
+    - **Speech**: Automatic mode with default Slicer settings
+    - **Singing**: Simple mode with 10-15 second chunks, 0.3s overlap
+    - **Long audio**: Simple mode to avoid over-segmentation
+    - **Pre-segmented**: Skip mode if files are already split properly
+  </Accordion>
+  
+  <Accordion title="Processing options">
+    - **High-pass filter**: Enable for most datasets (removes rumble)
+    - **Noise reduction**: Use sparingly (0.5-0.7 strength) only if needed
+    - **Resampling**: Librosa for quality, FFmpeg for speed
+    - **Normalization**: Always use post_peak to ensure consistent levels
+  </Accordion>
+  
+  <Accordion title="SmartCutter usage">
+    - **When to use**: Professional datasets, complex silence patterns
+    - **When to skip**: Simple speech, clean recordings, CPU-only systems
+    - **GPU requirement**: ~2 GB VRAM, CUDA 11.0+ recommended
+    - **Validation**: Compare output with Automatic mode on sample files
+  </Accordion>
+</AccordionGroup>
+
+## Related pages
+
+<CardGroup cols={3}>
+  <Card title="Architecture" icon="diagram-project" href="/concepts/architecture">
+    Understand how preprocessed audio flows through RVC
+  </Card>
+  <Card title="Vocoders" icon="waveform" href="/concepts/vocoders">
+    Select the right vocoder for your training
+  </Card>
+  <Card title="Embedders" icon="brain" href="/concepts/embedders">
+    Choose the best embedder for your language/domain
+  </Card>
+</CardGroup>

@@ -1,0 +1,361 @@
+---
+title: Embedders
+description: Content embedder models for extracting speaker-independent features
+---
+
+## Overview
+
+Embedder models extract content representations from audio while discarding speaker identity. These embeddings are used as input to the voice conversion model, enabling speaker-independent phonetic content extraction.
+
+Embedder loading is handled in `rvc/lib/utils.py`
+
+## Supported Embedders
+
+| Embedder | Base Model | Language | Best For |
+|----------|-----------|----------|----------|
+| **contentvec** | HuBERT | English | General purpose |
+| **chinese-hubert-base** | HuBERT | Chinese | Mandarin speech |
+| **japanese-hubert-base** | HuBERT | Japanese | Japanese speech |
+| **korean-hubert-base** | HuBERT | Korean | Korean speech |
+| **spin_v1** | Custom | Multi | Spin embedder v1 |
+| **spin_v2** | Custom | Multi | Spin embedder v2 |
+| **custom** | User | Any | Custom checkpoint |
+
+---
+
+## load_embedding
+
+Loads an embedder model from disk or downloads it if not present.
+
+### Function Signature
+
+```python
+def load_embedding(
+    embedder_model: str,
+    custom_embedder: Optional[str] = None
+) -> HubertModelWithFinalProj
+```
+
+### Parameters
+
+<ParamField path="embedder_model" type="str" required>
+  Embedder model name: `"contentvec"`, `"chinese-hubert-base"`, `"japanese-hubert-base"`, `"korean-hubert-base"`, `"spin_v1"`, `"spin_v2"`, or `"custom"`
+</ParamField>
+
+<ParamField path="custom_embedder" type="str">
+  Path to custom embedder checkpoint (only used when `embedder_model="custom"`)
+</ParamField>
+
+### Returns
+
+Returns a `HubertModelWithFinalProj` instance loaded with the specified embedder weights.
+
+### Example Usage
+
+<CodeGroup>
+```python ContentVec (Default)
+from rvc.lib.utils import load_embedding
+
+# Load ContentVec embedder
+model = load_embedding("contentvec")
+```
+
+```python Language-Specific
+# Load Chinese HuBERT
+model = load_embedding("chinese-hubert-base")
+
+# Load Japanese HuBERT
+model = load_embedding("japanese-hubert-base")
+
+# Load Korean HuBERT
+model = load_embedding("korean-hubert-base")
+```
+
+```python Spin Embedders
+# Load Spin v1 (pre-installed)
+model = load_embedding("spin_v1")
+
+# Load Spin v2 (pre-installed)
+model = load_embedding("spin_v2")
+```
+
+```python Custom Embedder
+# Load custom embedder checkpoint
+model = load_embedding(
+    embedder_model="custom",
+    custom_embedder="/path/to/custom_embedder"
+)
+```
+</CodeGroup>
+
+---
+
+## HubertModelWithFinalProj
+
+Extended HuBERT model with a final projection layer.
+
+### Class Definition
+
+```python
+class HubertModelWithFinalProj(HubertModel):
+    def __init__(self, config):
+        super().__init__(config)
+        self.final_proj = nn.Linear(
+            config.hidden_size,
+            config.classifier_proj_size
+        )
+```
+
+### Architecture
+
+- **Base**: Transformer encoder from HuBERT
+- **Hidden Size**: 768 (base model)
+- **Projection Size**: 256 (classifier projection)
+- **Output**: Content embeddings `[batch, seq_len, 256]`
+
+### Forward Pass
+
+```python
+# Extract features from audio
+with torch.no_grad():
+    feats = model(audio_16k)
+    feats = model.final_proj(feats.last_hidden_state)
+```
+
+---
+
+## Embedder Locations
+
+Embedders are stored in the following directory structure:
+
+```
+rvc/models/embedders/
+├── contentvec/
+│   ├── config.json
+│   └── pytorch_model.bin
+├── chinese_hubert_base/
+│   ├── config.json
+│   └── pytorch_model.bin
+├── japanese_hubert_base/
+│   ├── config.json
+│   └── pytorch_model.bin
+├── korean_hubert_base/
+│   ├── config.json
+│   └── pytorch_model.bin
+├── spin_v1/
+│   ├── config.json
+│   └── pytorch_model.bin
+└── spin_v2/
+    ├── config.json
+    └── pytorch_model.bin
+```
+
+---
+
+## Automatic Download
+
+If an embedder is not found locally, it will be automatically downloaded from Hugging Face:
+
+```python
+online_embedders = {
+    "contentvec": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/contentvec/pytorch_model.bin",
+    "chinese-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/chinese_hubert_base/pytorch_model.bin",
+    "japanese-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/japanese_hubert_base/pytorch_model.bin",
+    "korean-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/korean_hubert_base/pytorch_model.bin",
+}
+
+config_files = {
+    "contentvec": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/contentvec/config.json",
+    "chinese-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/chinese_hubert_base/config.json",
+    "japanese-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/japanese_hubert_base/config.json",
+    "korean-hubert-base": "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/embedders/korean_hubert_base/config.json",
+}
+```
+
+<Expandable title="Download Process">
+```python
+# Check if model exists
+bin_file = os.path.join(model_path, "pytorch_model.bin")
+json_file = os.path.join(model_path, "config.json")
+
+# Download weights if missing
+if not os.path.exists(bin_file):
+    url = online_embedders[embedder_model]
+    print(f"Downloading {url} to {model_path}...")
+    wget.download(url, out=bin_file)
+
+# Download config if missing
+if not os.path.exists(json_file):
+    url = config_files[embedder_model]
+    print(f"Downloading {url} to {model_path}...")
+    wget.download(url, out=json_file)
+
+# Load model
+models = HubertModelWithFinalProj.from_pretrained(model_path)
+```
+</Expandable>
+
+---
+
+## Spin Embedders
+
+Spin embedders are pre-installed custom models optimized for voice conversion.
+
+### Features
+
+- **Multi-lingual**: Trained on diverse language data
+- **Optimized**: Better speaker disentanglement
+- **Pre-installed**: No download required
+- **Two versions**: v1 (stable) and v2 (experimental)
+
+### Usage
+
+```python
+from rvc.lib.utils import load_embedding
+
+# Load Spin v1
+model_v1 = load_embedding("spin_v1")
+
+# Load Spin v2
+model_v2 = load_embedding("spin_v2")
+```
+
+<Expandable title="Spin vs ContentVec">
+**When to use Spin:**
+- Multi-lingual datasets
+- Better speaker disentanglement needed
+- Experimental features
+
+**When to use ContentVec:**
+- English-only datasets
+- Proven stable performance
+- Production systems
+</Expandable>
+
+---
+
+## Custom Embedders
+
+You can use custom-trained embedders for specialized applications.
+
+### Requirements
+
+Custom embedder directory must contain:
+- `config.json` - HuBERT configuration
+- `pytorch_model.bin` - Model weights
+
+### Example
+
+```python
+from rvc.lib.utils import load_embedding
+
+# Load custom embedder
+model = load_embedding(
+    embedder_model="custom",
+    custom_embedder="/path/to/my_embedder"
+)
+```
+
+### Training Custom Embedders
+
+<Expandable title="Training Guide">
+To train a custom embedder:
+
+1. **Prepare Data**: Audio files with transcriptions
+2. **Use HuBERT Training**: Follow Fairseq HuBERT training guide
+3. **Fine-tune**: Start from existing embedder checkpoint
+4. **Export**: Save as `pytorch_model.bin` with `config.json`
+5. **Validate**: Test on voice conversion task
+
+**Recommended starting point**: Fine-tune ContentVec on your target domain
+</Expandable>
+
+---
+
+## Integration with Training
+
+Embedders are loaded during dataset preprocessing:
+
+```python
+from rvc.lib.utils import load_embedding, load_audio_16k
+import torch
+
+# Load embedder
+embedder = load_embedding("contentvec")
+embedder.eval()
+embedder.to("cuda")
+
+# Process audio file
+audio = load_audio_16k("audio.wav")
+audio = torch.from_numpy(audio).unsqueeze(0).to("cuda")
+
+# Extract features
+with torch.no_grad():
+    feats = embedder(audio)
+    feats = embedder.final_proj(feats.last_hidden_state)
+
+# Save features for training
+torch.save(feats.cpu(), "features.pt")
+```
+
+---
+
+## Embedder Comparison
+
+### ContentVec
+
+- **Base**: HuBERT-base
+- **Training**: LibriSpeech + VoxPopuli
+- **Languages**: English-focused, multi-lingual capable
+- **Quality**: High, proven in production
+- **Use Case**: General purpose, English datasets
+
+### Language-Specific HuBERTs
+
+- **Base**: HuBERT-base
+- **Training**: Language-specific corpora
+- **Languages**: Chinese, Japanese, or Korean
+- **Quality**: Superior for target language
+- **Use Case**: Single-language datasets
+
+### Spin Embedders
+
+- **Base**: Custom architecture
+- **Training**: Proprietary multi-lingual data
+- **Languages**: Multi-lingual
+- **Quality**: Experimental, competitive with ContentVec
+- **Use Case**: Multi-lingual datasets, research
+
+---
+
+## Performance Considerations
+
+<CodeGroup>
+```python GPU Acceleration
+# Move to GPU for faster inference
+embedder.to("cuda")
+embedder.eval()  # Set to eval mode
+
+# Use mixed precision
+with torch.cuda.amp.autocast():
+    feats = embedder(audio)
+```
+
+```python Batch Processing
+# Process multiple files in batches
+audio_batch = torch.stack([audio1, audio2, audio3])
+with torch.no_grad():
+    feats_batch = embedder(audio_batch)
+```
+
+```python Memory Management
+# Clear cache for large datasets
+import gc
+torch.cuda.empty_cache()
+gc.collect()
+```
+</CodeGroup>
+
+## Source Reference
+
+File: `rvc/lib/utils.py:209`

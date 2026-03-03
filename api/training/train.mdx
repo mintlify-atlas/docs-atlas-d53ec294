@@ -1,0 +1,452 @@
+---
+title: 'Train Model'
+description: 'Train RVC voice conversion models with comprehensive configuration options'
+---
+
+## Overview
+
+The training API initiates and manages the complete model training process, including multi-GPU support, learning rate scheduling, and checkpointing.
+
+## Function Signature
+
+```python
+run_train_script(
+    model_name: str,
+    epoch_save_frequency: int,
+    save_only_latest_net_models: bool,
+    save_weight_models: bool,
+    total_epoch_count: int,
+    sample_rate: int,
+    batch_size: int,
+    gpu: int,
+    use_warmup: bool,
+    warmup_duration: int,
+    pretrained: bool,
+    cleanup: bool,
+    index_algorithm: str = "Auto",
+    custom_pretrained: bool = False,
+    g_pretrained_path: str = None,
+    d_pretrained_path: str = None,
+    vocoder: str = "HiFi-GAN",
+    architecture: str = "RVC",
+    optimizer: str = "AdamW",
+    adversarial_loss: str = "lsgan",
+    use_checkpointing: bool = False,
+    use_tf32: bool = False,
+    use_benchmark: bool = True,
+    use_deterministic: bool = False,
+    spectral_loss: str = "L1 Mel Loss",
+    lr_scheduler: str = "exp decay step",
+    exp_decay_gamma: str = "0.999875",
+    use_validation: bool = True,
+    use_kl_annealing: bool = False,
+    kl_annealing_cycle_duration: int = 3,
+    vits2_mode: bool = False,
+    rolling_loss_steps: int = 50,
+    use_tstp: bool = False,
+    use_custom_lr: bool = False,
+    custom_lr_g: float = 1e-4,
+    custom_lr_d: float = 1e-4,
+)
+```
+
+## Parameters
+
+### Basic Configuration
+
+<ParamField path="model_name" type="string" required>
+  Name of the model to train. Must match the preprocessed dataset directory in `logs/`.
+</ParamField>
+
+<ParamField path="total_epoch_count" type="integer" required>
+  Total number of training epochs to run.
+</ParamField>
+
+<ParamField path="sample_rate" type="integer" required>
+  Sample rate of the training audio. Must match preprocessed data.
+  
+  **Options:** `32000`, `40000`, `48000`
+</ParamField>
+
+<ParamField path="batch_size" type="integer" required>
+  Number of samples per training batch. Larger batches require more GPU memory.
+  
+  **Recommended:** 8-32 depending on GPU VRAM
+</ParamField>
+
+<ParamField path="gpu" type="string" required>
+  GPU device IDs to use for training, separated by hyphens.
+  
+  **Example:** `"0"` for single GPU, `"0-1-2"` for multi-GPU
+</ParamField>
+
+### Checkpointing
+
+<ParamField path="epoch_save_frequency" type="integer" required>
+  How often to save model checkpoints (in epochs).
+  
+  **Default:** `10`
+</ParamField>
+
+<ParamField path="save_only_latest_net_models" type="boolean" default={false}>
+  If true, only saves the latest G and D models, deleting previous checkpoints.
+</ParamField>
+
+<ParamField path="save_weight_models" type="boolean" default={true}>
+  If true, saves smaller weight-only models suitable for inference.
+</ParamField>
+
+### Pretrained Models
+
+<ParamField path="pretrained" type="boolean" default={true}>
+  Whether to use pretrained generator and discriminator models.
+</ParamField>
+
+<ParamField path="custom_pretrained" type="boolean" default={false}>
+  If true, uses custom pretrained model paths instead of automatic selection.
+</ParamField>
+
+<ParamField path="g_pretrained_path" type="string" default={null}>
+  Path to custom pretrained generator model. Required if `custom_pretrained` is true.
+</ParamField>
+
+<ParamField path="d_pretrained_path" type="string" default={null}>
+  Path to custom pretrained discriminator model. Required if `custom_pretrained` is true.
+</ParamField>
+
+### Architecture
+
+<ParamField path="vocoder" type="string" default="HiFi-GAN">
+  Vocoder architecture to use.
+  
+  **Options:**
+  - `"HiFi-GAN"` - Original NSF HiFi-GAN (MPD + MSD)
+  - `"RingFormer_v1"` - RingFormer v1 (MPD + MSD + MRD)
+  - `"RingFormer_v2"` - RingFormer v2 (MPD + MSD + MRD)
+  - `"PCPH-GAN"` - PCPH-GAN architecture
+  - `"RefineGAN"` - Trimmed discriminator variant
+</ParamField>
+
+<ParamField path="architecture" type="string" default="RVC">
+  Model architecture type.
+</ParamField>
+
+### Optimizer Configuration
+
+<ParamField path="optimizer" type="string" default="AdamW">
+  Optimizer algorithm to use.
+  
+  **Options:**
+  - `"AdamW"` - AdamW with fused kernels
+  - `"AdamW BF16"` - BF16-optimized AdamW with Kahan summation
+  - `"RAdam"` - Rectified Adam
+  - `"DiffGrad"` - DiffGrad optimizer
+  - `"Ranger21"` - Ranger21 with lookahead
+  - `"AdamSPD"` - Adam with SPD projection
+</ParamField>
+
+<ParamField path="use_custom_lr" type="boolean" default={false}>
+  Enable custom learning rates for generator and discriminator.
+</ParamField>
+
+<ParamField path="custom_lr_g" type="float" default={0.0001}>
+  Custom learning rate for generator. Only used if `use_custom_lr` is true.
+</ParamField>
+
+<ParamField path="custom_lr_d" type="float" default={0.0001}>
+  Custom learning rate for discriminator. Only used if `use_custom_lr` is true.
+</ParamField>
+
+### Learning Rate Scheduling
+
+<ParamField path="use_warmup" type="boolean" default={false}>
+  Enable learning rate warmup at the start of training.
+</ParamField>
+
+<ParamField path="warmup_duration" type="integer" default={0}>
+  Number of warmup epochs. Learning rate linearly increases from 0 to base LR.
+</ParamField>
+
+<ParamField path="lr_scheduler" type="string" default="exp decay step">
+  Learning rate scheduler type.
+  
+  **Options:**
+  - `"none"` - No scheduling
+  - `"exp decay step"` - Exponential decay per step
+  - `"exp decay epoch"` - Exponential decay per epoch
+  - `"cosine annealing epoch"` - Cosine annealing per epoch
+</ParamField>
+
+<ParamField path="exp_decay_gamma" type="string" default="0.999875">
+  Gamma value for exponential decay schedulers. Lower values = faster decay.
+</ParamField>
+
+### Loss Functions
+
+<ParamField path="adversarial_loss" type="string" default="lsgan">
+  Adversarial loss function for GAN training.
+  
+  **Options:**
+  - `"lsgan"` - Least Squares GAN loss
+  - `"tprls"` - Two-Path Relativistic Least Squares loss
+  - `"hinge"` - Hinge adversarial loss
+</ParamField>
+
+<ParamField path="spectral_loss" type="string" default="L1 Mel Loss">
+  Spectral reconstruction loss function.
+  
+  **Options:**
+  - `"L1 Mel Loss"` - L1 loss on mel spectrograms
+  - `"Multi-Scale Mel Loss"` - Multi-scale mel spectrogram loss
+  - `"Multi-Res STFT Loss"` - Multi-resolution STFT loss with perceptual weighting
+</ParamField>
+
+<ParamField path="use_kl_annealing" type="boolean" default={false}>
+  Enable KL divergence annealing (cyclical beta scheduling).
+</ParamField>
+
+<ParamField path="kl_annealing_cycle_duration" type="integer" default={3}>
+  Duration of KL annealing cycle in epochs.
+</ParamField>
+
+### Training Configuration
+
+<ParamField path="use_validation" type="boolean" default={true}>
+  Enable validation split (10% of data) for monitoring.
+</ParamField>
+
+<ParamField path="use_checkpointing" type="boolean" default={false}>
+  Enable gradient checkpointing to reduce memory usage at cost of speed.
+</ParamField>
+
+<ParamField path="vits2_mode" type="boolean" default={false}>
+  Enable VITS2-specific features.
+</ParamField>
+
+<ParamField path="rolling_loss_steps" type="integer" default={50}>
+  Number of steps for rolling average loss calculation in logs.
+</ParamField>
+
+### Performance
+
+<ParamField path="use_tf32" type="boolean" default={false}>
+  Enable TF32 tensor cores on Ampere+ GPUs for faster training.
+</ParamField>
+
+<ParamField path="use_benchmark" type="boolean" default={true}>
+  Enable cuDNN benchmark mode for faster training with fixed input sizes.
+</ParamField>
+
+<ParamField path="use_deterministic" type="boolean" default={false}>
+  Enable deterministic algorithms for reproducibility (slower).
+</ParamField>
+
+<ParamField path="use_tstp" type="boolean" default={false}>
+  Enable Time-Series Transfer Protocol features.
+</ParamField>
+
+<ParamField path="cleanup" type="boolean" default={false}>
+  Clean up old session files before starting training.
+</ParamField>
+
+<ParamField path="index_algorithm" type="string" default="Auto">
+  Algorithm for index generation after training.
+</ParamField>
+
+## Response
+
+<ResponseField name="message" type="string">
+  Success message indicating training completion status.
+  
+  **Example:** `"Training has been successfully completed or stopped."`
+</ResponseField>
+
+## Training Loop Details
+
+### Initialization
+
+The training process (`train.py:674-735`) performs:
+
+1. **Multi-GPU Setup** - Distributed training across specified GPUs using `DistributedDataParallel`
+2. **Model Loading** - Loads or initializes generator (Synthesizer) and discriminator models
+3. **Optimizer Creation** - Initializes optimizers based on selected algorithm
+4. **Scheduler Setup** - Configures learning rate schedulers with warmup if enabled
+5. **Checkpoint Recovery** - Automatically resumes from latest checkpoint if available
+
+### Training Step
+
+Each training step (`train.py:970-1227`) executes:
+
+```python
+# Generator Forward Pass
+model_output = net_g(phone, phone_lengths, pitch, pitchf, spec, spec_lengths, sid)
+y_hat, ids_slice, x_mask, z_mask, (z, z_p, m_p, logs_p, m_q, logs_q) = model_output
+
+# Discriminator Training
+y_d_hat_r, y_d_hat_g, _, _ = net_d(y, y_hat.detach())
+loss_disc = discriminator_loss(y_d_hat_r, y_d_hat_g)
+optim_d.zero_grad()
+loss_disc.backward()
+grad_norm_d = clip_grad_norm_(net_d.parameters(), max_norm=float("inf"))
+optim_d.step()
+
+# Generator Training
+_, y_d_hat_g, fmap_r, fmap_g = net_d(y, y_hat)
+loss_adv = generator_loss(y_d_hat_g)
+loss_fm = feature_loss(fmap_r, fmap_g)
+loss_mel = spectral_loss(y_mel, y_hat_mel) * c_mel
+loss_kl = kl_loss(z_p, logs_q, m_p, logs_p, z_mask) * c_kl
+loss_gen_total = loss_adv + loss_fm + loss_mel + loss_kl * kl_beta
+
+optim_g.zero_grad()
+loss_gen_total.backward()
+grad_norm_g = clip_grad_norm_(net_g.parameters(), max_norm=float("inf"))
+optim_g.step()
+```
+
+### Checkpointing
+
+Checkpoints are saved to `logs/{model_name}/` with format:
+- `G_{step}.pth` - Generator checkpoint with optimizer state
+- `D_{step}.pth` - Discriminator checkpoint with optimizer state  
+- `G_{step}_weights.pth` - Generator weights only (smaller file)
+- `D_{step}_weights.pth` - Discriminator weights only
+
+Checkpoint contents (`train.py:503-504`):
+```python
+{
+    "model": net_g.state_dict(),
+    "optimizer": optim_g.state_dict(),
+    "learning_rate": optim_g.param_groups[0]["lr"],
+    "epoch": epoch,
+    "gradscaler": gradscaler.state_dict()  # for FP16 training
+}
+```
+
+## Code Example
+
+<CodeGroup>
+```python Basic Training
+from core import run_train_script
+
+# Train with default settings
+result = run_train_script(
+    model_name="my_voice_model",
+    epoch_save_frequency=10,
+    save_only_latest_net_models=False,
+    save_weight_models=True,
+    total_epoch_count=500,
+    sample_rate=48000,
+    batch_size=16,
+    gpu="0",
+    use_warmup=True,
+    warmup_duration=5,
+    pretrained=True,
+    cleanup=False
+)
+
+print(result)  # "Training has been successfully completed or stopped."
+```
+
+```python Multi-GPU Training
+# Train on 3 GPUs with custom configuration
+result = run_train_script(
+    model_name="multi_speaker_model",
+    epoch_save_frequency=50,
+    save_only_latest_net_models=True,
+    save_weight_models=True,
+    total_epoch_count=1000,
+    sample_rate=48000,
+    batch_size=32,
+    gpu="0-1-2",  # Use GPUs 0, 1, and 2
+    use_warmup=True,
+    warmup_duration=10,
+    pretrained=True,
+    cleanup=False,
+    optimizer="RAdam",
+    adversarial_loss="hinge",
+    spectral_loss="Multi-Scale Mel Loss",
+    lr_scheduler="cosine annealing epoch",
+    use_validation=True,
+    use_tf32=True,
+    use_benchmark=True
+)
+```
+
+```python Custom Pretrained Models
+# Use custom pretrained models
+result = run_train_script(
+    model_name="fine_tuned_model",
+    epoch_save_frequency=25,
+    save_only_latest_net_models=False,
+    save_weight_models=True,
+    total_epoch_count=300,
+    sample_rate=40000,
+    batch_size=24,
+    gpu="0",
+    use_warmup=False,
+    warmup_duration=0,
+    pretrained=True,
+    cleanup=False,
+    custom_pretrained=True,
+    g_pretrained_path="./pretrains/custom_g_40k.pth",
+    d_pretrained_path="./pretrains/custom_d_40k.pth",
+    vocoder="RingFormer_v2",
+    use_custom_lr=True,
+    custom_lr_g=5e-5,
+    custom_lr_d=5e-5
+)
+```
+
+```python Advanced Configuration
+# Advanced training with KL annealing and checkpointing
+result = run_train_script(
+    model_name="advanced_model",
+    epoch_save_frequency=20,
+    save_only_latest_net_models=False,
+    save_weight_models=True,
+    total_epoch_count=800,
+    sample_rate=48000,
+    batch_size=20,
+    gpu="0-1",
+    use_warmup=True,
+    warmup_duration=15,
+    pretrained=True,
+    cleanup=True,
+    vocoder="PCPH-GAN",
+    optimizer="Ranger21",
+    adversarial_loss="tprls",
+    spectral_loss="Multi-Res STFT Loss",
+    use_checkpointing=True,  # Reduce VRAM usage
+    use_validation=True,
+    use_kl_annealing=True,
+    kl_annealing_cycle_duration=5,
+    lr_scheduler="exp decay step",
+    exp_decay_gamma="0.999925",
+    rolling_loss_steps=100
+)
+```
+</CodeGroup>
+
+## Early Stopping
+
+To stop training and save the current state:
+
+```python
+from core import early_save_stop
+
+# Send early stopping signal
+early_save_stop(model_name="my_voice_model")
+# Models will be saved at current step before stopping
+```
+
+On Unix systems, you can also send `SIGINT` (Ctrl+C) which triggers graceful shutdown.
+
+## Notes
+
+- Training automatically resumes from the latest checkpoint in `logs/{model_name}/`
+- TensorBoard logs are saved to `logs/{model_name}/eval/` for monitoring
+- Multi-GPU training uses `DistributedDataParallel` with NCCL backend (Linux) or Gloo (Windows)
+- Memory usage can be reduced with `use_checkpointing=True` at ~20% speed cost
+- For RingFormer vocoders, additional phase and magnitude losses are computed
+- Validation split is automatically created from 10% of training data when enabled

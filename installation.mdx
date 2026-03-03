@@ -1,0 +1,244 @@
+---
+title: Installation
+description: Install Codename RVC Fork with automated setup scripts for Windows and Linux
+---
+
+# Installation
+
+Codename RVC Fork uses automated installation scripts that set up Miniconda, create an isolated Python environment, and install all required dependencies.
+
+## Prerequisites
+
+<Warning>
+  Do not run the installation or application with administrator/root permissions. The fork should be run with normal user privileges.
+</Warning>
+
+### System requirements
+
+- **Operating system**: Windows 10/11 or Linux (x86_64)
+- **Python**: 3.10.18 (automatically installed via Miniconda)
+- **GPU**: NVIDIA GPU with CUDA support recommended for training
+- **Disk space**: At least 10GB for environment and dependencies
+- **Internet connection**: Required for downloading dependencies
+
+### Required software
+
+- **Windows**: PowerShell (included in Windows)
+- **Linux**: curl, bash (typically pre-installed)
+
+## Installation steps
+
+<Tabs>
+  <Tab title="Windows">
+    <Steps>
+      <Step title="Download the repository">
+        Clone or download the Codename RVC Fork repository to your desired location.
+      </Step>
+      
+      <Step title="Run the installation script">
+        Double-click `run-install.bat` in the root directory.
+        
+        <Note>
+          The script will automatically download and install Miniconda if not already present.
+        </Note>
+      </Step>
+      
+      <Step title="Wait for installation to complete">
+        The installer will:
+        - Clean up unnecessary files (Makefile, Dockerfile, *.sh scripts)
+        - Install Miniconda3 with Python 3.10.18
+        - Create a conda environment in the `env` directory
+        - Install uv package installer for faster dependency installation
+        - Install PyTorch 2.7.1 with CUDA 12.8 support
+        - Install all required dependencies from requirements.txt
+        
+        <Info>
+          Installation typically takes 10-30 minutes depending on your internet connection.
+        </Info>
+      </Step>
+      
+      <Step title="Verify installation">
+        Once complete, you'll see:
+        ```
+        Codename-RVC-Fork has been installed successfully!
+        To start Codename-RVC-Fork, please run 'run-fork.bat'.
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+  
+  <Tab title="Linux">
+    <Steps>
+      <Step title="Download the repository">
+        Clone or download the Codename RVC Fork repository to your desired location.
+      </Step>
+      
+      <Step title="Make the script executable">
+        Open a terminal in the repository directory and run:
+        
+        ```bash
+        chmod +x run-install.sh
+        ```
+      </Step>
+      
+      <Step title="Run the installation script">
+        Execute the installation script:
+        
+        ```bash
+        ./run-install.sh
+        ```
+        
+        <Warning>
+          Do not run with sudo. If running as root, you'll see a warning about potential permission issues.
+        </Warning>
+      </Step>
+      
+      <Step title="Wait for installation to complete">
+        The installer will:
+        - Clean up unnecessary files (Makefile, Dockerfile, *.bat scripts)
+        - Install Miniconda3 with Python 3.10.18 to `~/Miniconda3`
+        - Create a conda environment in the `env` directory
+        - Install uv package installer for faster dependency installation
+        - Install PyTorch 2.7.1 with CUDA 12.8 support
+        - Install all required dependencies from requirements.txt
+        
+        <Info>
+          Installation typically takes 10-30 minutes depending on your internet connection.
+        </Info>
+      </Step>
+      
+      <Step title="Verify installation">
+        Once complete, you'll see:
+        ```
+        Codename-RVC-Fork has been installed successfully!
+        To start Codename-RVC-Fork, please run 'run-fork.sh'.
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+## What gets installed
+
+### Core dependencies
+
+<CodeGroup>
+```txt Machine learning
+torch==2.7.1
+torchaudio==2.7.1
+torchvision==0.22.1
+transformers==4.44.2
+torchcrepe==0.0.23
+torch-optimizer
+peft==0.17.1
+numba==0.61.0
+```
+
+```txt Audio processing
+librosa==0.11.0
+soundfile==0.12.1
+ffmpeg-python>=0.2.0
+faiss-cpu==1.7.3
+sox==1.5.0
+soxr==0.5.0
+noisereduce
+pedalboard
+stftpitchshift
+torch-dct==0.1.6
+auraloss==0.4.0
+pyloudnorm==0.1.1
+pesq==0.0.4 (Linux) / 0.0.5 (Windows)
+```
+
+```txt User interface
+gradio==5.23.1
+tensorboard
+tensorboardX
+matplotlib==3.7.2
+```
+
+```txt Utilities
+numpy==1.26.4
+scipy==1.11.1
+requests>=2.31.0
+edge-tts==7.2.0
+beautifulsoup4
+flask
+psutil==7.0.0
+```
+</CodeGroup>
+
+### Specialized components
+
+- **ring-attention-pytorch**: Custom build for advanced attention mechanisms
+- **triton**: CUDA kernel compiler (Linux: 3.3.1, Windows: 3.3.1.post21)
+- **nnaudio**: Neural network-based audio processing
+- **local_attention**: Local attention mechanisms
+
+## Environment structure
+
+After installation, your directory structure will look like:
+
+```
+codename-rvc-fork/
+├── env/                    # Conda environment (isolated Python installation)
+│   ├── python.exe          # Python interpreter
+│   ├── Scripts/            # (Windows) Executable scripts
+│   ├── bin/                # (Linux) Executable scripts
+│   └── Lib/                # Python packages
+├── app.py                  # Main application entry point
+├── run-fork.bat            # Windows launcher
+├── run-fork.sh             # Linux launcher
+├── requirements.txt        # Python dependencies
+├── tabs/                   # UI tab modules
+├── core/                   # Core functionality
+└── assets/                 # Themes and resources
+```
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Download failed during installation">
+    **Symptom**: Installation fails when downloading Miniconda or dependencies.
+    
+    **Solution**:
+    - Check your internet connection
+    - Verify you're not behind a restrictive firewall
+    - Try running the installation script again
+    - Temporarily disable antivirus if it's blocking downloads
+  </Accordion>
+  
+  <Accordion title="Installation fails with permission errors">
+    **Symptom**: Permission denied errors during installation.
+    
+    **Solution**:
+    - **Do not** run the script with administrator/sudo privileges
+    - Ensure you have write permissions in the installation directory
+    - Move the repository to a location where you have full user permissions (e.g., Documents folder)
+  </Accordion>
+  
+  <Accordion title="PyTorch installation fails">
+    **Symptom**: Error installing torch, torchaudio, or torchvision.
+    
+    **Solution**:
+    - Ensure you have a stable internet connection
+    - The installer uses CUDA 12.8 index by default
+    - If you have an older GPU, you may need to manually adjust the PyTorch installation URL in the script
+  </Accordion>
+  
+  <Accordion title="Environment already exists error">
+    **Symptom**: Conda reports that the environment already exists.
+    
+    **Solution**:
+    - Delete the `env` folder in your installation directory
+    - Run the installation script again
+  </Accordion>
+</AccordionGroup>
+
+## Next steps
+
+Once installation is complete, proceed to the [quickstart guide](/quickstart) to launch the application and run your first voice conversion.
+
+<Tip>
+  The first launch will download pretrained models for HiFi-GAN vocoder automatically. This may take a few minutes.
+</Tip>

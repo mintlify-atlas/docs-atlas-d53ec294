@@ -1,0 +1,308 @@
+---
+title: Architecture
+description: Understanding RVC's neural architecture and VITS2 enhancements
+---
+
+RVC (Retrieval-Based Voice Conversion) is built on a modified VITS architecture with specialized components for high-quality voice conversion. The framework consists of three main neural components that work together to transform voice characteristics while preserving linguistic content.
+
+## Core components
+
+The RVC pipeline processes audio through three interconnected modules:
+
+<CardGroup cols={3}>
+  <Card title="Text encoder" icon="microchip">
+    Extracts phonetic features from speaker embeddings and pitch information
+  </Card>
+  <Card title="Flow-based model" icon="arrows-spin">
+    Maps between latent representations using normalizing flows
+  </Card>
+  <Card title="Vocoder" icon="waveform-lines">
+    Synthesizes high-quality audio waveforms from latent features
+  </Card>
+</CardGroup>
+
+### Text encoder (prior encoder)
+
+The text encoder (`enc_p`) converts phonetic embeddings and pitch information into latent distributions. Located in `rvc/lib/algorithm/encoders.py`, it processes:
+
+- **Phone embeddings**: Linear projection from 256D (VITS1) or 768D (VITS2) to hidden dimensions
+- **Pitch embeddings**: 256-bin quantized F0 values (optional, for pitch-guided models)
+- **Multi-head attention**: Self-attention with windowed attention mechanism
+- **Feed-forward networks**: Position-wise transformations with layer normalization
+
+```python
+class TextEncoder(nn.Module):
+    def __init__(self, out_channels, hidden_channels, filter_channels,
+                 n_heads, n_layers, kernel_size, p_dropout, embedding_dim, f0=True):
+        self.emb_phone = nn.Linear(embedding_dim, hidden_channels)
+        self.emb_pitch = nn.Embedding(256, hidden_channels) if f0 else None
+        self.encoder = Encoder(hidden_channels, filter_channels, n_heads, n_layers)
+        self.proj = nn.Conv1d(hidden_channels, out_channels * 2, 1)
+```
+
+The encoder outputs Gaussian parameters (mean `m_p` and log-variance `logs_p`) that define the prior distribution in latent space.
+
+### Posterior encoder
+
+The posterior encoder (`enc_q`) extracts latent representations from target spectrograms during training. Found in `rvc/lib/algorithm/encoders.py:155`, it uses:
+
+- **WaveNet architecture**: Dilated convolutions with exponentially growing receptive fields
+- **Speaker conditioning**: Global conditioning vectors from speaker embeddings
+- **Stochastic sampling**: Reparameterization trick for differentiable sampling
+
+```python
+z = (m + torch.randn_like(m) * torch.exp(logs)) * x_mask
+```
+
+### Normalizing flow
+
+The flow module bridges the prior and posterior distributions using residual coupling blocks. RVC supports two flow types:
+
+<Tabs>
+  <Tab title="VITS1 flow">
+    **ResidualCouplingBlock** (`rvc/lib/algorithm/normalizing_flows.py`)
+    
+    - Affine coupling layers
+    - WaveNet-based transformation networks
+    - Invertible transformations for bidirectional mapping
+    
+    Used when `vits2_mode=False` in the Synthesizer constructor.
+  </Tab>
+  <Tab title="VITS2 flow">
+    **ResidualCouplingTransformersBlock** (`rvc/lib/algorithm/normalizing_flows.py`)
+    
+    - Transformer-based coupling layers
+    - Pre-activation residual connections
+    - Improved gradient flow for deeper architectures
+    
+    Used when `vits2_mode=True` in the Synthesizer constructor.
+  </Tab>
+</Tabs>
+
+The flow transforms latent codes between distributions:
+
+```python
+# Training: posterior → prior
+z_p = self.flow(z, spec_mask, g=g)
+
+# Inference: prior → posterior (reverse=True)
+z = self.flow(z_p, x_mask, g=g, reverse=True)
+```
+
+## VITS2 enhancements
+
+VITS2 mode introduces architectural improvements for better quality and training stability:
+
+### Speaker-conditioned text encoder
+
+In `rvc/lib/algorithm/encoders_vits2.py`, the VITS2 text encoder adds speaker conditioning at intermediate layers:
+
+```python
+class Encoder_VITS2(nn.Module):
+    def __init__(self, hidden_channels, filter_channels, n_heads, n_layers,
+                 kernel_size, p_dropout, gin_channels=0):
+        if self.gin_channels != 0:
+            # Project speaker embedding to token dimension
+            self.spk_emb_linear = nn.Linear(self.gin_channels, self.hidden_channels)
+            # Apply conditioning at layer 2 (0-indexed)
+            self.cond_layer_idx = 2
+```
+
+During the forward pass, speaker bias is injected at the target layer:
+
+```python
+if i == self.cond_layer_idx and g is not None:
+    g_proj = self.spk_emb_linear(g.transpose(1, 2))
+    x = x + g_proj.transpose(1, 2)
+    x = x * x_mask  # Mask after adding bias
+```
+
+<Info>
+VITS2's speaker conditioning allows the text encoder to learn speaker-specific phonetic patterns, improving voice similarity in multi-speaker models.
+</Info>
+
+### Transformer-based flows
+
+VITS2 replaces WaveNet blocks in coupling layers with multi-head self-attention:
+
+- **Parallel processing**: Attention mechanisms process entire sequences simultaneously
+- **Long-range dependencies**: Global context modeling beyond dilated convolution receptive fields
+- **Gradient stability**: Skip connections and layer normalization improve training dynamics
+
+## Synthesizer architecture
+
+The `Synthesizer` class (`rvc/lib/algorithm/synthesizers.py`) orchestrates all components:
+
+```python
+class Synthesizer(torch.nn.Module):
+    def __init__(self, spec_channels, segment_size, inter_channels, hidden_channels,
+                 filter_channels, n_heads, n_layers, kernel_size, p_dropout,
+                 resblock, resblock_kernel_sizes, resblock_dilation_sizes,
+                 upsample_rates, upsample_initial_channel, upsample_kernel_sizes,
+                 spk_embed_dim, gin_channels, sr, use_f0, text_enc_hidden_dim=768,
+                 vocoder="HiFi-GAN", vits2_mode=False, **kwargs):
+        
+        # Select encoder based on VITS version
+        if vits2_mode:
+            self.enc_p = TextEncoder_VITS2(..., gin_channels=gin_channels)
+        else:
+            self.enc_p = TextEncoder_VITS1(...)
+        
+        # Posterior encoder (shared between VITS1/VITS2)
+        self.enc_q = PosteriorEncoder(spec_channels, inter_channels, ...)
+        
+        # Flow module selection
+        if vits2_mode:
+            self.flow = ResidualCouplingTransformersBlock(...)
+        else:
+            self.flow = ResidualCouplingBlock(...)
+        
+        # Vocoder selection (see Vocoders page)
+        self.dec = self._initialize_vocoder(vocoder, use_f0, ...)
+```
+
+### Training forward pass
+
+```python
+def forward(self, phone, phone_lengths, pitch, pitchf, spec, spec_lengths, ds):
+    g = self.emb_g(ds).unsqueeze(-1)  # Speaker embedding
+    
+    # Encode phonetic information
+    m_p, logs_p, x_mask = self.enc_p(phone, pitch, phone_lengths, g=g)
+    
+    # Encode target spectrogram
+    z, m_q, logs_q, spec_mask = self.enc_q(spec, spec_lengths, g=g)
+    
+    # Flow transformation
+    z_p = self.flow(z, spec_mask, g=g)
+    
+    # Generate audio
+    if self.use_f0:
+        o = self.dec(z_slice, pitchf, g=g)
+    else:
+        o = self.dec(z_slice, g=g)
+    
+    return o, ids_slice, x_mask, spec_mask, (z, z_p, m_p, logs_p, m_q, logs_q)
+```
+
+### Inference pipeline
+
+```python
+def infer(self, phone, phone_lengths, pitch, nsff0, sid, seed=0, rate=None):
+    g = self.emb_g(sid).unsqueeze(-1)
+    
+    # Encode input
+    m_p, logs_p, x_mask = self.enc_p(phone, pitch, phone_lengths, g=g)
+    
+    # Sample from prior distribution
+    z_p = (m_p + torch.exp(logs_p) * torch.randn_like(m_p) * 0.66666) * x_mask
+    
+    # Reverse flow transformation
+    z = self.flow(z_p, x_mask, g=g, reverse=True)
+    
+    # Generate output audio
+    o = self.dec(z * x_mask, nsff0, g=g) if self.use_f0 else self.dec(z * x_mask, g=g)
+    
+    return o, x_mask, (z, z_p, m_p, logs_p)
+```
+
+## Pipeline flow diagram
+
+```mermaid
+graph TB
+    A[Audio Input] --> B[Embedder Model]
+    B --> C[Phone Embeddings 768D]
+    D[F0 Extraction] --> E[Pitch Embeddings 256-bin]
+    C --> F[Text Encoder]
+    E --> F
+    G[Speaker ID] --> H[Speaker Embedding]
+    H --> F
+    F --> I[Prior Distribution m_p, logs_p]
+    I --> J[Sampling z_p]
+    J --> K[Normalizing Flow reverse]
+    K --> L[Latent Code z]
+    L --> M[Vocoder]
+    N[F0 Curve] --> M
+    H --> M
+    M --> O[Output Audio]
+```
+
+<Note>
+The diagram shows the inference pipeline. During training, the posterior encoder processes target spectrograms to produce `z`, which is then transformed through the flow in the forward direction to compute `z_p` for distribution matching.
+</Note>
+
+## Model variants
+
+### Pitch-guided models (use_f0=True)
+
+Models trained with pitch guidance support:
+
+- **Pitch shifting**: Modify F0 curves while preserving timbre
+- **Enhanced vocoders**: HiFi-GAN NSF, RefineGAN, RingFormer, PCPH-GAN
+- **Harmonic source modeling**: Neural source-filter synthesis
+
+### Pitch-free models (use_f0=False)
+
+Models without pitch conditioning:
+
+- **Simpler architecture**: No F0 embeddings or pitch processing
+- **Limited vocoders**: Only HiFi-GAN (non-NSF) and PCPH-GAN support
+- **Automatic pitch**: Vocoder learns pitch implicitly from latents
+
+<Warning>
+RefineGAN and RingFormer vocoders **require** pitch guidance (`use_f0=True`). Training will fail if initialized with `use_f0=False`.
+</Warning>
+
+## Memory optimization
+
+The Synthesizer supports gradient checkpointing to reduce VRAM usage:
+
+```python
+Synthesizer(
+    ...,
+    checkpointing=True,  # Enable gradient checkpointing
+    vocoder="RefineGAN",
+    ...
+)
+```
+
+Checkpointing trades compute for memory by recomputing activations during backpropagation instead of storing them. This enables training larger models on consumer GPUs.
+
+## Key takeaways
+
+<AccordionGroup>
+  <Accordion title="Architecture highlights">
+    - **Three-stage pipeline**: Text encoder → Flow → Vocoder
+    - **Distribution matching**: Flow aligns prior and posterior latent distributions
+    - **Speaker conditioning**: Global speaker embeddings influence all components
+    - **Pitch guidance**: Optional F0 conditioning for controllable pitch modification
+  </Accordion>
+  
+  <Accordion title="VITS1 vs VITS2">
+    - **VITS1**: WaveNet-based flows, no speaker conditioning in text encoder
+    - **VITS2**: Transformer flows, speaker-conditioned text encoder at layer 2
+    - **Performance**: VITS2 offers better quality and training stability for multi-speaker models
+    - **Configuration**: Set `vits2_mode=True` in Synthesizer constructor
+  </Accordion>
+  
+  <Accordion title="Implementation details">
+    - **Source location**: `rvc/lib/algorithm/synthesizers.py`
+    - **Encoder modules**: `encoders.py` (VITS1), `encoders_vits2.py` (VITS2)
+    - **Flow modules**: `normalizing_flows.py`
+    - **Vocoder modules**: `generators/` directory
+  </Accordion>
+</AccordionGroup>
+
+## Related pages
+
+<CardGroup cols={3}>
+  <Card title="Vocoders" icon="waveform" href="/concepts/vocoders">
+    Learn about HiFi-GAN, RefineGAN, RingFormer, and PCPH-GAN
+  </Card>
+  <Card title="Embedders" icon="brain" href="/concepts/embedders">
+    Speaker embedding models and custom embedder integration
+  </Card>
+  <Card title="Preprocessing" icon="filter" href="/concepts/preprocessing">
+    Dataset preparation and audio preprocessing pipeline
+  </Card>
+</CardGroup>

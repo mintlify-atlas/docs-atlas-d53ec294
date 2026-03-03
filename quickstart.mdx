@@ -1,80 +1,381 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: Quickstart
+description: Launch Codename RVC Fork and perform your first voice conversion
 ---
 
-## Get started in three steps
+# Quickstart
 
-Get your documentation site running locally and make your first customization.
+Get started with Codename RVC Fork by launching the Gradio interface and running your first voice conversion.
 
-### Step 1: Set up your local environment
+## Launching the application
+
+<Tabs>
+  <Tab title="Windows">
+    <Steps>
+      <Step title="Run the launcher">
+        Double-click `run-fork.bat` in the root directory.
+        
+        <Warning>
+          Do not run the application from `C:\Windows\System32` or with administrator privileges. The script will detect this and refuse to run.
+        </Warning>
+      </Step>
+      
+      <Step title="Wait for startup">
+        The application will:
+        - Check that the `env` directory exists
+        - Run prerequisite scripts to download pretrained models
+        - Perform installation verification
+        - Load the Gradio interface
+        - Automatically open your default browser
+        
+        <Note>
+          On first launch, pretrained HiFi-GAN models will be downloaded automatically. This may take a few minutes.
+        </Note>
+      </Step>
+      
+      <Step title="Access the interface">
+        The Gradio interface will open at `http://localhost:7897` (or the next available port if 7897 is in use).
+      </Step>
+    </Steps>
+  </Tab>
+  
+  <Tab title="Linux">
+    <Steps>
+      <Step title="Make the script executable (if not already done)">
+        ```bash
+        chmod +x run-fork.sh
+        ```
+      </Step>
+      
+      <Step title="Run the launcher">
+        ```bash
+        ./run-fork.sh
+        ```
+        
+        <Warning>
+          Avoid running as root. While the script will still run, you may encounter permission issues.
+        </Warning>
+      </Step>
+      
+      <Step title="Wait for startup">
+        The application will:
+        - Check that the `env` directory exists
+        - Run prerequisite scripts to download pretrained models
+        - Perform installation verification
+        - Load the Gradio interface
+        - Automatically open your default browser
+        
+        <Note>
+          On first launch, pretrained HiFi-GAN models will be downloaded automatically. This may take a few minutes.
+        </Note>
+      </Step>
+      
+      <Step title="Access the interface">
+        The Gradio interface will open at `http://localhost:7897` (or the next available port if 7897 is in use).
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+## Command-line options
+
+You can customize the launch behavior by editing the launcher script or running app.py directly:
+
+<CodeGroup>
+```bash Windows
+env\python.exe app.py [options]
+```
+
+```bash Linux
+env/bin/python app.py [options]
+```
+</CodeGroup>
+
+### Available options
+
+- `--open`: Automatically open the interface in your browser (default in launcher scripts)
+- `--share`: Create a public Gradio share link
+- `--port <number>`: Specify a custom port (default: 7897)
+
+<Tip>
+  If port 7897 is already in use, the application will automatically try ports 7896, 7895, etc., down to 7887.
+</Tip>
+
+## Understanding the interface
+
+The Gradio interface is organized into seven main tabs:
 
 <AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
+  <Accordion title="Inference" icon="microphone">
+    Perform voice conversion using trained models.
     
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
+    **Key features**:
+    - Load voice conversion models (.pth files)
+    - Upload audio files or record directly
+    - Adjust pitch, formant, and other parameters
+    - Real-time inference with GPU acceleration
   </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
+  
+  <Accordion title="Training" icon="graduation-cap">
+    Train new voice conversion models from datasets.
     
-    <Tip>Your preview updates automatically as you edit files.</Tip>
+    **Key features**:
+    - Configure vocoder architecture (HiFi-GAN, RefineGAN, RingFormer, PCPH-GAN)
+    - Select optimizers (AdamW, RAdam, Ranger21, DiffGrad, Prodigy)
+    - Choose adversarial losses (lsgan, hinge, tprls)
+    - Enable hold-out validation with multiple metrics
+    - Fine-tune learning rates, schedulers, and warmup
+    - VITS2 enhancements support
+  </Accordion>
+  
+  <Accordion title="TTS" icon="comment">
+    Text-to-speech with voice conversion.
+    
+    **Key features**:
+    - Generate speech from text using edge-tts
+    - Apply voice conversion to TTS output
+    - Multiple language and voice options
+  </Accordion>
+  
+  <Accordion title="Voice Blender" icon="blender">
+    Blend multiple voice models together.
+    
+    **Key features**:
+    - Combine characteristics from multiple models
+    - Adjust blending ratios
+    - Create hybrid voice models
+  </Accordion>
+  
+  <Accordion title="Download" icon="download">
+    Download models and resources.
+    
+    **Key features**:
+    - Download pretrained models
+    - Access community-shared models
+    - Import models from URLs
+  </Accordion>
+  
+  <Accordion title="Utilities" icon="wrench">
+    Dataset preprocessing and audio utilities.
+    
+    **Key features**:
+    - ML-based silence truncation (SmartCutter)
+    - Audio preprocessing and normalization
+    - Dataset validation
+    - Format conversion
+  </Accordion>
+  
+  <Accordion title="Settings" icon="gear">
+    Configure application settings.
+    
+    **Key features**:
+    - Theme customization
+    - Default parameter configuration
+    - Path settings
   </Accordion>
 </AccordionGroup>
 
-### Step 2: Deploy your changes
+## Your first voice conversion
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
+<Steps>
+  <Step title="Prepare your audio">
+    You'll need:
+    - A trained voice model (`.pth` file) or download one from the Download tab
+    - An audio file to convert (WAV, MP3, or other common formats)
     
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    <Tip>
+      If you don't have a model yet, you can download community models from the Download tab or start training your own in the Training tab.
+    </Tip>
+  </Step>
+  
+  <Step title="Navigate to the Inference tab">
+    Click on the "Inference" tab in the Gradio interface.
+  </Step>
+  
+  <Step title="Load your model">
+    1. Click the model selection dropdown
+    2. If your model appears in the list, select it
+    3. If not, click "Refresh" to scan for models in the models directory
+    4. The model will be loaded into memory
+    
+    <Info>
+      Models should be placed in the `logs/` directory. The interface automatically scans subdirectories for `.pth` files.
+    </Info>
+  </Step>
+  
+  <Step title="Upload your audio">
+    1. Click the audio upload area
+    2. Select your source audio file
+    3. Or use the microphone button to record directly
+  </Step>
+  
+  <Step title="Configure parameters">
+    Adjust voice conversion parameters:
+    
+    - **Pitch**: Adjust the pitch in semitones (-12 to +12)
+    - **Formant**: Modify formant characteristics for gender/timbre
+    - **Index Rate**: Control how much to use the training index (0.0 to 1.0)
+    - **Filter Radius**: Median filtering for pitch smoothing
+    - **RMS Mix Rate**: Blend envelope with source audio
+    
+    <Note>
+      For your first conversion, try starting with default values (pitch: 0, formant: 0, index rate: 0.75).
+    </Note>
+  </Step>
+  
+  <Step title="Run inference">
+    1. Click the "Convert" button
+    2. Wait for processing to complete (typically a few seconds)
+    3. The converted audio will appear in the output player
+    4. Click the download button to save your converted audio
+  </Step>
+  
+  <Step title="Refine your results">
+    If you're not satisfied with the output:
+    
+    - **Pitch too high/low**: Adjust the pitch parameter
+    - **Unnatural voice**: Try lowering the index rate
+    - **Choppy output**: Increase the filter radius
+    - **Wrong timbre**: Adjust the formant parameter
+    
+    <Tip>
+      Voice conversion is an iterative process. Don't be afraid to experiment with different parameter combinations.
+    </Tip>
+  </Step>
+</Steps>
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+## Training your first model
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+To train a custom voice model:
 
-### Step 3: Go live
-
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+<Steps>
+  <Step title="Prepare your dataset">
+    Collect audio samples of the target voice:
+    
+    - **Quality**: Clean, high-quality recordings
+    - **Duration**: At least 10-20 minutes of audio recommended
+    - **Content**: Speaking or singing samples
+    - **Format**: WAV, MP3, or other common formats
+    
+    <Warning>
+      Ensure you have permission to use the voice data. Voice cloning raises ethical and legal considerations.
+    </Warning>
+  </Step>
+  
+  <Step title="Preprocess the dataset">
+    1. Go to the **Utilities** tab
+    2. Upload your audio files
+    3. Use the ML-based silence truncation (SmartCutter)
+    4. Enable loudness normalization
+    5. Enable automatic LUFS range finder
+    6. Choose 'simple' method for preprocessing
+    7. Process the dataset
+  </Step>
+  
+  <Step title="Configure training">
+    1. Go to the **Training** tab
+    2. Create a new model name
+    3. Select your vocoder architecture:
+       - **HiFi-GAN**: Best compatibility, pretrains available
+       - **RefineGAN**: Enhanced quality, limited compatibility
+       - **RingFormer/PCPH-GAN**: Experimental, no cross-compatibility
+    4. Choose sample rate (40kHz or 48kHz recommended)
+    5. Select an optimizer (AdamW is a safe default)
+  </Step>
+  
+  <Step title="Start training">
+    1. Click "Start Training"
+    2. Monitor progress in the training log
+    3. Watch validation metrics if hold-out validation is enabled
+    
+    <Info>
+      Training typically takes 1-4 hours depending on dataset size and hardware. You can monitor training with TensorBoard.
+    </Info>
+  </Step>
+  
+  <Step title="Monitor with TensorBoard (Optional)">
+    To visualize training progress:
+    
+    **Windows**:
+    ```bash
+    run_tensorboard_in_model_folder.bat
+    ```
+    
+    **Linux/Manual**:
+    ```bash
+    tensorboard --logdir="path/to/your/model/folder" --bind_all
+    ```
+    
+    Access TensorBoard at `http://localhost:6006` (or port 25565 for the batch script).
+  </Step>
+  
+  <Step title="Test your model">
+    Once training completes:
+    1. Go to the Inference tab
+    2. Select your newly trained model
+    3. Test with sample audio
+    4. If quality is insufficient, resume training for more epochs
+  </Step>
+</Steps>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Explore advanced features" icon="microscope">
+    Dive into hold-out validation, custom loss functions, and VITS2 enhancements
+  </Card>
+  
+  <Card title="Join the community" icon="discord" href="https://discord.gg/nQFpNBvvd3">
+    Get support, share models, and stay updated on new features
+  </Card>
+  
+  <Card title="Experiment with vocoders" icon="waveform">
+    Try different vocoder architectures to find the best quality for your use case
+  </Card>
+  
+  <Card title="Optimize your workflow" icon="gauge-high">
+    Learn about preprocessing best practices and training optimization techniques
+  </Card>
 </CardGroup>
 
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Application won't launch">
+    **Symptom**: `run-fork.bat` or `run-fork.sh` fails to start the application.
+    
+    **Solution**:
+    - Ensure you've run the installation script first (`run-install.bat` or `run-install.sh`)
+    - Check that the `env` directory exists
+    - Try deleting the `env` folder and reinstalling
+  </Accordion>
+  
+  <Accordion title="Models not appearing in the dropdown">
+    **Symptom**: Your trained models don't show up in the Inference tab.
+    
+    **Solution**:
+    - Click the "Refresh" button
+    - Ensure models are in the `logs/` directory
+    - Models must have a `.pth` extension
+  </Accordion>
+  
+  <Accordion title="Out of memory errors during inference">
+    **Symptom**: CUDA out of memory or system RAM exhausted.
+    
+    **Solution**:
+    - Close other applications
+    - Try processing shorter audio segments
+    - Lower the batch size if available
+    - Use a smaller model or lower sample rate
+  </Accordion>
+  
+  <Accordion title="Poor conversion quality">
+    **Symptom**: Converted audio sounds robotic, muffled, or unnatural.
+    
+    **Solution**:
+    - Ensure your training dataset was properly preprocessed
+    - Try adjusting inference parameters (index rate, formant, pitch)
+    - Train for more epochs
+    - Check that you're using a model trained with similar audio characteristics
+  </Accordion>
+</AccordionGroup>

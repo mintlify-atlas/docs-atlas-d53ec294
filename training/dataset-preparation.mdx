@@ -1,0 +1,237 @@
+---
+title: Dataset Preparation
+description: Preparing audio datasets for RVC training
+---
+
+## Dataset Requirements
+
+<Warning>
+  **Critical Requirements for Optimal Results:**
+  
+  From the README:
+  1. **Peak or RMS compression** if necessary (not covered by preprocessing)
+  2. **Silence truncation** (absolutely necessary)
+  3. Use **'simple' method** for preprocessing with ~3 second segments
+  4. Enable **Loudness Normalization** in the UI
+  5. Enable **automatic LUFS range finder** for normalization
+  
+  Failing to meet these requirements may cause issues with PESQ and data alignment.
+</Warning>
+
+## Supported Audio Formats
+
+From `tabs/train/train.py:28`, the following formats are supported:
+
+```python
+supported_audio_ext = {
+  "wav", "mp3", "flac", "ogg", "opus", 
+  "m4a", "mp4", "aac", "alac", "wma", 
+  "aiff", "webm", "ac3"
+}
+```
+
+## Preprocessing Options
+
+### Audio Cutting Methods
+
+<ParamField path="cut_preprocess" type="string" default="Simple">
+  Audio file slicing method:
+  
+  - **Skip**: Files are already pre-sliced and normalized
+  - **Simple**: Dataset is already silence-truncated (recommended with SmartCutter)
+  - **Automatic**: Automatic silence detection and slicing
+  
+  <Note>
+    The **SmartCutter + Simple** approach is strongly recommended for best results.
+  </Note>
+</ParamField>
+
+### SmartCutter (Machine Learning Silence Truncation)
+
+<ParamField path="use_smart_cutter" type="boolean" default="true">
+  **Machine-learning solution to silence truncation** created specifically for this fork.
+  
+  Features:
+  - Automatically truncates silences (ensuring min. 100ms spacing)
+  - Doesn't damage word-tails or inter-phonetic gaps (unlike gating)
+  - Truncated areas replaced by pure silence (prevents noise contamination)
+  - Heavily respects breathing sounds
+  
+  <Warning>
+    Multi-speaker processing will be slower due to technical limitations.
+  </Warning>
+</ParamField>
+
+### Chunk Settings
+
+<ParamField path="chunk_len" type="float" default="3.0" min="0.5" max="30.0">
+  Length of audio slices in seconds for 'Simple' method.
+  
+  Recommended: **3.0 seconds**
+</ParamField>
+
+<ParamField path="overlap_len" type="float" default="0.3" min="0.0" max="0.4">
+  Length of overlap between slices in seconds for 'Simple' method.
+  
+  This helps ensure smooth transitions between segments.
+</ParamField>
+
+## Audio Processing Options
+
+### Resampling and Loading
+
+<ParamField path="loading_resampling" type="string" default="librosa">
+  Choose the resampling and loading handler:
+  
+  - **librosa**: Uses SoX resampler (SoXr set to VHQ by default)
+  - **ffmpeg**: Uses SW resampler (Windowed Sinc filter with Blackman-Nuttall window)
+  
+  <Note>
+    Both are viable choices. The author recommends using **ffmpeg** (Sinc).
+  </Note>
+</ParamField>
+
+### Normalization
+
+<ParamField path="normalization_mode" type="string" default="post_peak">
+  Loudness normalization options:
+  
+  - **none**: Disabled (select if files are already normalized)
+  - **post_peak**: Peak post-normalization (Peak × 0.95 norm of each sliced segment)
+</ParamField>
+
+### Filtering and Noise Reduction
+
+<ParamField path="process_effects" type="boolean" default="true">
+  **DC / High-Pass Filtering**
+  
+  Applies high-pass filtering to remove:
+  - Low-frequency noise
+  - DC offset
+  - Some rumble
+  
+  <Note>
+    Disable if your dataset is already high-pass filtered.
+  </Note>
+</ParamField>
+
+<ParamField path="noise_reduction" type="boolean" default="false">
+  **Spectral Gating-Based Noise Reduction**
+  
+  <Warning>
+    Keep disabled if your dataset is already denoised or noise-free.
+  </Warning>
+</ParamField>
+
+<ParamField path="clean_strength" type="float" default="0.5" min="0" max="1">
+  Noise reduction strength level.
+  
+  Higher values = more aggressive cleaning (may negatively impact audio quality).
+</ParamField>
+
+## Dataset Organization
+
+### Recommended Approach: Fused Dataset
+
+The author recommends a **"fused dataset" approach**:
+
+<Steps>
+  <Step title="Concatenate Audio">
+    Join all smaller samples/chunks into 1 continuous audio file per speaker.
+  </Step>
+  
+  <Step title="Enable SmartCutter">
+    Use the ML-based silence truncation (or manually truncate silence in Audacity).
+  </Step>
+  
+  <Step title="Use Simple Method">
+    Set preprocessing to "Simple" with 3-second chunks and 0.3s overlap.
+  </Step>
+</Steps>
+
+### Alternative: Pre-Sliced Dataset
+
+If you have pre-sliced audio:
+
+1. Set `cut_preprocess` to **"Skip"**
+2. Disable SmartCutter
+3. Ensure files are already:
+   - Silence-truncated
+   - Normalized
+   - Consistent length (or let Simple method handle it)
+
+## Dataset Location
+
+Place your audio files in:
+
+```
+assets/datasets/<your_dataset_name>/
+  ├── audio1.wav
+  ├── audio2.flac
+  ├── audio3.mp3
+  └── ...
+```
+
+The preprocessing step will create:
+
+```
+logs/<model_name>/
+  ├── sliced_audios/     # Processed audio segments
+  ├── 0_gt_wavs/         # Ground truth wavs
+  ├── 1_16k_wavs/        # Resampled to 16kHz (for f0)
+  └── filelist.txt       # Training file list
+```
+
+## Quality Guidelines
+
+<Note>
+  **From the README:**
+  "A really good dataset makes 50% of the model creation workflow. If you use awful datasets, don't expect miracle results."
+</Note>
+
+### Peak Taming Compression
+
+If your dataset has major peak or consistency issues, research **"Peak taming compression"** techniques before preprocessing.
+
+### Don't Tweak Defaults Unless Necessary
+
+Generally, you shouldn't modify default preprocessing settings unless you know what you're doing. The only exceptions are:
+
+- **DC / High-pass filtering**: Adjust based on your dataset
+- **Noise Reduction**: Enable only if needed
+
+## Running Preprocessing
+
+From the command line via `core.py:428-467`:
+
+```python
+python rvc/train/preprocess/preprocess.py \
+  logs/<model_name> \
+  <dataset_path> \
+  <sample_rate> \
+  <cpu_threads> \
+  <cut_preprocess> \
+  <process_effects> \
+  <noise_reduction> \
+  <clean_strength> \
+  <chunk_len> \
+  <overlap_len> \
+  <normalization_mode> \
+  <loading_resampling> \
+  <use_smart_cutter>
+```
+
+<Note>
+  Most users should use the Gradio UI instead of running the script manually.
+</Note>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Extract Features" icon="wand-magic-sparkles" href="/training/overview">
+    After preprocessing, extract f0 and embeddings
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/training/configuration">
+    Configure training hyperparameters
+  </Card>
+</CardGroup>

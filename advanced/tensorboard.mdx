@@ -1,0 +1,389 @@
+---
+title: TensorBoard monitoring
+description: Visualize training metrics and validation results with TensorBoard
+---
+
+Codename RVC Fork integrates TensorBoard for real-time training monitoring and visualization of metrics, spectrograms, and audio samples.
+
+## What is TensorBoard?
+
+TensorBoard is TensorFlow's visualization toolkit that provides:
+
+- Real-time loss curve visualization
+- Validation metric tracking
+- Audio sample playback
+- Spectrogram comparison
+- Learning rate scheduling
+- Weight and gradient statistics
+
+## Launching TensorBoard
+
+### Method 1: Batch script (Windows)
+
+From the `logs` folder:
+
+```bash
+cd logs
+run_tensorboard_in_model_folder.bat
+```
+
+When prompted, paste the path to your model folder:
+
+```
+Enter model folder path: C:\path\to\logs\my_model
+```
+
+TensorBoard launches at `http://localhost:25565`
+
+### Method 2: Command line
+
+Manually launch TensorBoard:
+
+```bash
+tensorboard --logdir="path/to/your/model/folder" --bind_all
+```
+
+Or specify a custom port:
+
+```bash
+tensorboard --logdir="logs/my_model" --port 6006 --bind_all
+```
+
+### Method 3: From Python
+
+Use the launch pipeline from `core.py:1043`:
+
+```python
+from rvc.lib.tools.launch_tensorboard import launch_tensorboard_pipeline
+
+launch_tensorboard_pipeline(
+    model_name="my_model",
+    port=25565
+)
+```
+
+## Port configuration
+
+If port 25565 is blocked by firewall:
+
+<Steps>
+  <Step title="Open Windows Firewall">
+    Run Command Prompt as Administrator.
+  </Step>
+
+  <Step title="Add firewall rule">
+    Execute:
+
+    ```bash
+    netsh advfirewall firewall add rule name="Open Port 25565" dir=in action=allow protocol=TCP localport=25565
+    ```
+  </Step>
+
+  <Step title="Verify rule">
+    Check firewall rules:
+
+    ```bash
+    netsh advfirewall firewall show rule name="Open Port 25565"
+    ```
+  </Step>
+</Steps>
+
+## Log directory structure
+
+Training logs are organized per model:
+
+```
+logs/
+└── my_model/
+    ├── eval/              # Validation metrics
+    │   ├── events.out.tfevents.*
+    ├── G_*.pth           # Generator checkpoints
+    ├── D_*.pth           # Discriminator checkpoints
+    ├── config.json       # Model configuration
+    ├── filelist.txt      # Training file list
+    └── sliced_audios/    # Preprocessed audio
+```
+
+TensorBoard reads from the `eval` folder containing TensorFlow event files.
+
+## Logged metrics
+
+From `rvc/train/train.py`, the following metrics are logged:
+
+### Training losses (scalars)
+
+| Metric | Description | Updated |
+|--------|-------------|----------|
+| `loss/g/total` | Generator total loss | Every 50 steps |
+| `loss/d/total` | Discriminator total loss | Every 50 steps |
+| `loss/g/adv` | Generator adversarial loss | Every 50 steps |
+| `loss/g/fm` | Feature matching loss | Every 50 steps |
+| `loss/g/mel` | Mel spectrogram loss | Every 50 steps |
+| `loss/g/kl` | KL divergence loss | Every 50 steps |
+| `loss/d/r` | Discriminator real loss | Every 50 steps |
+| `loss/d/g` | Discriminator fake loss | Every 50 steps |
+
+### Validation metrics
+
+Logged at epoch save intervals (when validation is enabled):
+
+```python
+# From rvc/train/utils.py validation code
+writer.add_scalar("validation/mel_loss", avg_mel_loss, global_step)
+writer.add_scalar("validation/mrstft_loss", avg_mrstft_loss, global_step)
+writer.add_scalar("validation/pesq", avg_pesq, global_step)
+writer.add_scalar("validation/si_sdr", avg_si_sdr, global_step)
+```
+
+### Per-epoch vs rolling average
+
+Codename RVC Fork uses dual loss logging:
+
+1. **Per-epoch average**: Main loss value (average of all steps in epoch)
+2. **Rolling average**: Smoothed over last 50 steps (configurable)
+
+From `rvc/train/train.py:122`:
+
+```python
+rolling_loss_steps = int(sys.argv[29])  # Default: 50
+```
+
+This provides both granular and smoothed views of training progress.
+
+### Learning rate tracking
+
+```python
+writer.add_scalar("learning_rate/G", optimizer_g.param_groups[0]['lr'], global_step)
+writer.add_scalar("learning_rate/D", optimizer_d.param_groups[0]['lr'], global_step)
+```
+
+### Gradient norms
+
+```python
+writer.add_scalar("grad_norm/G", grad_norm_g, global_step)
+writer.add_scalar("grad_norm/D", grad_norm_d, global_step)
+```
+
+Useful for detecting gradient explosion or vanishing.
+
+## Audio logging
+
+TensorBoard logs audio samples for qualitative evaluation.
+
+### Training samples
+
+Every 1000 steps, log a training batch sample:
+
+```python
+if global_step % 1000 == 0:
+    writer.add_audio(
+        f"audio/train_gt",
+        y[0].unsqueeze(0),
+        global_step,
+        sample_rate=hps.data.sampling_rate
+    )
+    writer.add_audio(
+        f"audio/train_predicted",
+        y_hat[0].unsqueeze(0),
+        global_step,
+        sample_rate=hps.data.sampling_rate
+    )
+```
+
+### Validation samples
+
+Every validation run (at save intervals):
+
+```python
+for i, (gt, pred) in enumerate(validation_samples):
+    writer.add_audio(f"audio/val_gt_{i}", gt, global_step, sample_rate=sr)
+    writer.add_audio(f"audio/val_pred_{i}", pred, global_step, sample_rate=sr)
+```
+
+<Tip>
+Listen to audio samples in TensorBoard to catch artifacts that metrics might miss (metallic sounds, phase issues, etc.)
+</Tip>
+
+## Spectrogram visualization
+
+Visual comparison of ground truth vs predicted spectrograms:
+
+```python
+from utils import plot_spectrogram_to_numpy
+
+if global_step % 1000 == 0:
+    y_mel_gt = mel_spec_similarity(y[0], hps.data.sampling_rate)
+    y_mel_pred = mel_spec_similarity(y_hat[0], hps.data.sampling_rate)
+    
+    writer.add_image(
+        "mel/ground_truth",
+        plot_spectrogram_to_numpy(y_mel_gt),
+        global_step,
+        dataformats='HWC'
+    )
+    writer.add_image(
+        "mel/predicted",
+        plot_spectrogram_to_numpy(y_mel_pred),
+        global_step,
+        dataformats='HWC'
+    )
+```
+
+## Pretrain preview mode
+
+When training pretrained models from scratch, enable extended logging:
+
+```python
+# From rvc/train/train.py - detects pretrain mode
+if "pretrain" in model_name.lower() or "base" in model_name.lower():
+    log_interval = 10  # Log every 10 steps instead of 50
+    audio_log_interval = 500  # Log audio every 500 steps
+```
+
+Provides denser monitoring for long pretrain runs.
+
+## Monitoring best practices
+
+<Tip>
+**Recommended monitoring workflow:**
+
+1. Launch TensorBoard before starting training
+2. Keep TensorBoard open in a browser tab
+3. Check metrics every 1000-5000 steps
+4. Listen to audio samples at each validation point
+5. Compare spectrograms for artifacts
+6. Monitor gradient norms for stability
+</Tip>
+
+### What to watch for
+
+#### Healthy training signs
+
+- Discriminator and generator losses both decreasing
+- Validation metrics improving or stable
+- Audio samples progressively cleaner
+- Spectrograms increasingly similar to ground truth
+- Gradient norms stable (0.1 - 10.0 range)
+
+#### Warning signs
+
+- Loss becomes NaN (reduce learning rate)
+- Discriminator loss → 0 (discriminator winning, reduce D learning rate)
+- Generator loss exploding (reduce G learning rate)
+- Validation metrics diverging (overfitting, reduce training)
+- Audio artifacts increasing (model collapse, revert to earlier checkpoint)
+
+## Advanced: Weight trajectory visualization
+
+Experimental feature tracks weight evolution:
+
+```python
+from rvc.train.utils import WeightTrajectoryVisualizer
+
+visualizer = WeightTrajectoryVisualizer()
+
+if global_step % 5000 == 0:
+    visualizer.log_weight_trajectory(net_g, net_d, global_step, writer)
+```
+
+Generates plots showing:
+- Weight norm evolution
+- Gradient flow
+- Parameter update magnitudes
+
+<Warning>
+Weight trajectory visualization adds ~5% overhead and generates large log files. Use only for debugging.
+</Warning>
+
+## Flushing and persistence
+
+TensorBoard writer is flushed periodically:
+
+```python
+from utils import flush_writer
+
+if global_step % 100 == 0:
+    flush_writer(writer)  # Force write to disk
+```
+
+Ensures logs are saved even if training crashes.
+
+### Exit handling
+
+From `rvc/train/utils.py:195`:
+
+```python
+from utils import block_tensorboard_flush_on_exit
+
+block_tensorboard_flush_on_exit()  # Prevents corruption on Ctrl+C
+```
+
+## Troubleshooting
+
+### TensorBoard not showing metrics
+
+**Cause:** Event files not found or corrupted
+
+**Solution:**
+1. Verify `eval` folder exists in model directory
+2. Check for `events.out.tfevents.*` files
+3. Ensure training has run for at least one epoch
+
+### Port already in use
+
+**Cause:** Another TensorBoard instance running
+
+**Solution:**
+```bash
+# Windows: Find and kill TensorBoard process
+taskkill /F /IM tensorboard.exe
+
+# Linux/Mac:
+pkill -f tensorboard
+```
+
+Or use a different port:
+
+```bash
+tensorboard --logdir=logs/my_model --port 6007 --bind_all
+```
+
+### Graphs not updating
+
+**Cause:** Browser cache or writer not flushed
+
+**Solution:**
+- Refresh browser (Ctrl+F5)
+- Check that training is actively running
+- Verify writer is being flushed in training code
+
+### Audio playback not working
+
+**Cause:** Sample rate mismatch or browser codec support
+
+**Solution:**
+- Ensure sample rate in `add_audio()` matches actual audio
+- Try different browser (Chrome has best TensorBoard support)
+- Check audio tensor shape (should be `[1, samples]`)
+
+## TensorBoard plugins
+
+TensorBoard supports additional plugins:
+
+```bash
+pip install tensorboard-plugin-profile  # Profiling
+pip install tensorboard-plugin-wit      # What-If Tool
+```
+
+Not required for basic RVC training monitoring.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Training Monitoring" icon="chart-line" href="/training/monitoring">
+    Learn about validation metrics and loss interpretation
+  </Card>
+  <Card title="Validation Metrics" icon="check-circle" href="/training/validation">
+    Understand PESQ, SI-SDR, and spectral losses
+  </Card>
+</CardGroup>
